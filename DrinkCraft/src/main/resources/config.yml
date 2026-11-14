@@ -1,0 +1,81 @@
+# ============================================================
+#  DrinkCraft - first to finish the task wins, everyone else drinks
+# ============================================================
+
+# How long players get to finish a task before the round times out.
+round-time-seconds: 600
+
+# If nobody finishes in time, does everyone drink?
+timeout-everyone-drinks: true
+
+# Per-player drink cap for the session (0 = no cap). Once a player hits it,
+# they're told to switch to water instead. Reset with /drink reset.
+max-drinks-per-player: 15
+
+# Auto-spin a new task every X minutes when no round is running (0 = off).
+# You can also change this in-game with /drink auto <minutes|off>.
+auto-spin-minutes: 0
+
+# Number of "frames" in the slot-machine spin animation.
+spin-frames: 22
+
+# ------------------------------------------------------------
+#  Task pool. One gets picked at random each spin.
+#
+#  type:   OBTAIN | CRAFT | KILL | EAT | BREAK | PLACE | FISH | TAME | BREED |
+#          SLEEP | ENTER_NETHER | ENTER_END | REACH_Y_BELOW | REACH_Y_ABOVE
+#  target: item/block/mob id (e.g. diamond, creeper). Use "*_log" to match the
+#          end of a name (any log), or "any" to match anything.
+#          Not needed for SLEEP / ENTER_* / REACH_Y_*.
+#  amount: how many (default 1). For OBTAIN it counts NEW items gained after the
+#          spin, so items already in your inventory don't count.
+#  y:      height for REACH_Y_BELOW / REACH_Y_ABOVE.
+#  name:   what shows on screen (optional - one is generated if missing).
+# ------------------------------------------------------------
+tasks:
+  # --- Gathering ---
+  - { type: OBTAIN, target: diamond,      amount: 1,  name: "Get a diamond" }
+  - { type: OBTAIN, target: iron_ingot,   amount: 5,  name: "Get 5 iron ingots" }
+  - { type: OBTAIN, target: "*_log",      amount: 16, name: "Get 16 logs (any wood)" }
+  - { type: OBTAIN, target: wheat,        amount: 10, name: "Get 10 wheat" }
+  - { type: OBTAIN, target: obsidian,     amount: 1,  name: "Get a block of obsidian" }
+  - { type: OBTAIN, target: ender_pearl,  amount: 1,  name: "Get an ender pearl" }
+  - { type: OBTAIN, target: gold_ingot,   amount: 3,  name: "Get 3 gold ingots" }
+  - { type: OBTAIN, target: egg,          amount: 1,  name: "Get an egg" }
+  - { type: OBTAIN, target: apple,        amount: 1,  name: "Get an apple" }
+  - { type: OBTAIN, target: emerald,      amount: 1,  name: "Get an emerald" }
+
+  # --- Crafting ---
+  - { type: CRAFT, target: cake,         name: "Craft a cake" }
+  - { type: CRAFT, target: bookshelf,    name: "Craft a bookshelf" }
+  - { type: CRAFT, target: compass,      name: "Craft a compass" }
+  - { type: CRAFT, target: shield,       name: "Craft a shield" }
+  - { type: CRAFT, target: "*_bed",      name: "Craft a bed" }
+
+  # --- Combat ---
+  - { type: KILL, target: creeper,       amount: 1, name: "Kill a creeper" }
+  - { type: KILL, target: zombie,        amount: 3, name: "Kill 3 zombies" }
+  - { type: KILL, target: skeleton,      amount: 1, name: "Kill a skeleton" }
+  - { type: KILL, target: spider,        amount: 1, name: "Kill a spider" }
+  - { type: KILL, target: enderman,      amount: 1, name: "Kill an enderman" }
+  - { type: KILL, target: chicken,       amount: 2, name: "Kill 2 chickens" }
+
+  # --- Food ---
+  - { type: EAT, target: cooked_beef,    name: "Eat a steak" }
+  - { type: EAT, target: bread,          name: "Eat bread" }
+  - { type: EAT, target: golden_apple,   name: "Eat a golden apple" }
+
+  # --- Blocks ---
+  - { type: BREAK, target: "*diamond_ore", name: "Mine diamond ore" }
+  - { type: BREAK, target: "*coal_ore", amount: 5, name: "Mine 5 coal ore" }
+  - { type: PLACE, target: "*_bed",      name: "Place a bed" }
+
+  # --- Misc ---
+  - { type: FISH,  target: any,          amount: 1, name: "Catch a fish" }
+  - { type: TAME,  target: any,          name: "Tame an animal" }
+  - { type: BREED, target: any,          name: "Breed two animals" }
+  - { type: SLEEP,                       name: "Sleep in a bed" }
+  - { type: ENTER_NETHER,                name: "Enter the Nether" }
+  - { type: REACH_Y_BELOW, y: 0,         name: "Get below Y=0" }
+  - { type: REACH_Y_ABOVE, y: 150,       name: "Climb above Y=150" }
+  # - { type: ENTER_END, name: "Enter the End" }   # brutal - uncomment if you dare
