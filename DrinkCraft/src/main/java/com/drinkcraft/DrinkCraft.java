@@ -13,7 +13,7 @@ import java.util.Locale;
 public final class DrinkCraft extends JavaPlugin implements TabCompleter {
 
     private static final List<String> SUBCOMMANDS =
-            List.of("spin", "skip", "stop", "auto", "scores", "reset", "tasks", "reload");
+            List.of("spin", "skip", "stop", "auto", "scores", "odds", "tasks", "reset", "reload");
 
     private GameManager game;
 
@@ -40,13 +40,24 @@ public final class DrinkCraft extends JavaPlugin implements TabCompleter {
         String sub = args.length == 0 ? "help" : args[0].toLowerCase(Locale.ROOT);
         switch (sub) {
             case "spin" -> {
-                String err = game.spin();
+                // /drink spin            -> weighted random rarity
+                // /drink spin legendary  -> force a tier (handy for testing animations)
+                Tier forced = null;
+                if (args.length >= 2) {
+                    try {
+                        forced = Tier.parse(args[1]);
+                    } catch (IllegalArgumentException e) {
+                        sender.sendMessage(Component.text("Unknown tier. Use common/uncommon/rare/epic/legendary.", NamedTextColor.RED));
+                        return true;
+                    }
+                }
+                String err = game.spin(forced);
                 if (err != null) sender.sendMessage(Component.text(err, NamedTextColor.RED));
             }
             case "skip" -> {
                 // Cancel current round (no drinks) and spin a new one
                 game.stop();
-                String err = game.spin();
+                String err = game.spin(null);
                 if (err != null) sender.sendMessage(Component.text(err, NamedTextColor.RED));
             }
             case "stop" -> {
@@ -72,23 +83,43 @@ public final class DrinkCraft extends JavaPlugin implements TabCompleter {
             case "scores" -> game.sendScores(sender);
             case "reset" -> game.resetScores();
             case "tasks" -> {
-                sender.sendMessage(Component.text("Task pool (" + game.getPool().size() + "):", NamedTextColor.GOLD));
-                for (Task t : game.getPool()) {
-                    sender.sendMessage(Component.text(" - " + t.name(), NamedTextColor.YELLOW));
+                for (Tier t : Tier.values()) {
+                    List<Task> list = game.getPool().get(t);
+                    sender.sendMessage(Component.text(t.upper() + " (" + list.size() + ") - losers: "
+                            + game.settings(t).punishment(), t.color()));
+                    for (Task task : list) {
+                        sender.sendMessage(Component.text("  - " + task.name(), NamedTextColor.WHITE));
+                    }
+                }
+            }
+            case "odds" -> {
+                int total = 0;
+                for (Tier t : Tier.values()) {
+                    if (!game.getPool().get(t).isEmpty()) total += game.settings(t).weight();
+                }
+                sender.sendMessage(Component.text("Rarity odds:", NamedTextColor.GOLD));
+                for (Tier t : Tier.values()) {
+                    Tier.Settings s = game.settings(t);
+                    boolean has = !game.getPool().get(t).isEmpty();
+                    double pct = (has && total > 0) ? 100.0 * s.weight() / total : 0;
+                    sender.sendMessage(Component.text(String.format("  %-10s %5.1f%%  -  %s (%d sips)",
+                            t.display(), pct, s.punishment(), s.sips()), t.color()));
                 }
             }
             case "reload" -> {
                 game.stop();
                 game.loadConfig();
-                sender.sendMessage(Component.text("Config reloaded: " + game.getPool().size() + " tasks.", NamedTextColor.GREEN));
+                int n = 0;
+                for (List<Task> l : game.getPool().values()) n += l.size();
+                sender.sendMessage(Component.text("Config reloaded: " + n + " tasks.", NamedTextColor.GREEN));
             }
             default -> {
                 sender.sendMessage(Component.text("DrinkCraft commands:", NamedTextColor.GOLD));
-                sender.sendMessage(Component.text(" /drink spin - spin a new task", NamedTextColor.YELLOW));
+                sender.sendMessage(Component.text(" /drink spin [tier] - spin a new task (tier forces a rarity)", NamedTextColor.YELLOW));
                 sender.sendMessage(Component.text(" /drink skip - cancel this task and spin again", NamedTextColor.YELLOW));
                 sender.sendMessage(Component.text(" /drink stop - cancel the round (no drinks)", NamedTextColor.YELLOW));
                 sender.sendMessage(Component.text(" /drink auto <minutes|off> - auto-spin", NamedTextColor.YELLOW));
-                sender.sendMessage(Component.text(" /drink scores | reset | tasks | reload", NamedTextColor.YELLOW));
+                sender.sendMessage(Component.text(" /drink scores | odds | tasks | reset | reload", NamedTextColor.YELLOW));
             }
         }
         return true;
@@ -100,6 +131,12 @@ public final class DrinkCraft extends JavaPlugin implements TabCompleter {
         if (args.length == 1) {
             String p = args[0].toLowerCase(Locale.ROOT);
             return SUBCOMMANDS.stream().filter(s -> s.startsWith(p)).toList();
+        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("spin")) {
+            String p = args[1].toLowerCase(Locale.ROOT);
+            return java.util.Arrays.stream(Tier.values())
+                    .map(t -> t.name().toLowerCase(Locale.ROOT))
+                    .filter(s -> s.startsWith(p)).toList();
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("auto")) {
             return List.of("off", "5", "10", "15");

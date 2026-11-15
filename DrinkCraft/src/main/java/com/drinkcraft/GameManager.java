@@ -12,6 +12,7 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.Sound;
 import org.bukkit.World;
+import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
@@ -25,6 +26,7 @@ import org.bukkit.scoreboard.Scoreboard;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -44,16 +46,19 @@ public final class GameManager {
     private final Random random = new Random();
 
     // Config
-    private final List<Task> pool = new ArrayList<>();
-    private int roundSeconds;
-    private boolean timeoutEveryoneDrinks;
-    private int drinkCap;
-    private int spinFrames;
+    private final Map<Tier, List<Task>> pool = new EnumMap<>(Tier.class);
+    private final Map<Tier, Tier.Settings> tierSettings = new EnumMap<>(Tier.class);
+    private boolean timeoutEnabled;
+    private String timeoutPunishment;
+    private int timeoutSips;
+    private int sipCap;
+    private int taskRollFrames;
 
     // Round state
     private State state = State.IDLE;
     private Task current;
     private Task lastTask;
+    private int roundSeconds;
     private long roundEndsAt;
     private final Map<UUID, Integer> progress = new HashMap<>();   // event-task counters
     private final Map<UUID, Integer> baseline = new HashMap<>();   // OBTAIN: items held at spin
@@ -64,7 +69,7 @@ public final class GameManager {
     private final BossBar bossBar = BossBar.bossBar(Component.empty(), 1f, BossBar.Color.YELLOW, BossBar.Overlay.PROGRESS);
 
     // Session scores
-    private final Map<UUID, Integer> drinks = new HashMap<>();
+    private final Map<UUID, Integer> sips = new HashMap<>();
     private final Map<UUID, Integer> wins = new HashMap<>();
     private final Map<UUID, String> names = new HashMap<>();
     private Scoreboard scoreboard;
@@ -80,29 +85,55 @@ public final class GameManager {
     public void loadConfig() {
         plugin.reloadConfig();
         FileConfiguration cfg = plugin.getConfig();
-        roundSeconds = Math.max(10, cfg.getInt("round-time-seconds", 600));
-        timeoutEveryoneDrinks = cfg.getBoolean("timeout-everyone-drinks", true);
-        drinkCap = Math.max(0, cfg.getInt("max-drinks-per-player", 15));
-        spinFrames = Math.max(5, cfg.getInt("spin-frames", 22));
+        sipCap = Math.max(0, cfg.getInt("max-sips-per-player", 60));
+        taskRollFrames = Math.max(5, cfg.getInt("task-roll-frames", 16));
+        timeoutEnabled = cfg.getBoolean("timeout.everyone-drinks", true);
+        timeoutPunishment = cfg.getString("timeout.punishment", "Take a sip");
+        timeoutSips = Math.max(0, cfg.getInt("timeout.sips", 1));
+
+        tierSettings.clear();
+        for (Tier t : Tier.values()) {
+            String base = "tiers." + t.name().toLowerCase(Locale.ROOT) + ".";
+            tierSettings.put(t, new Tier.Settings(
+                    Math.max(0, cfg.getInt(base + "weight", 10)),
+                    Math.max(10, cfg.getInt(base + "round-time-seconds", 600)),
+                    cfg.getString(base + "punishment", "Take a sip"),
+                    Math.max(0, cfg.getInt(base + "sips", 1))));
+        }
 
         pool.clear();
-        List<Map<?, ?>> raw = cfg.getMapList("tasks");
-        int i = 0;
-        for (Map<?, ?> m : raw) {
-            i++;
-            try {
-                Task t = parseTask(m);
-                if (t != null) pool.add(t);
-            } catch (Exception e) {
-                log.warning("Skipping task #" + i + ": " + e.getMessage());
+        for (Tier t : Tier.values()) pool.put(t, new ArrayList<>());
+        ConfigurationSection tasks = cfg.getConfigurationSection("tasks");
+        if (tasks == null) {
+            log.warning("No 'tasks' section in config.yml!");
+        } else {
+            for (String key : tasks.getKeys(false)) {
+                Tier tier;
+                try {
+                    tier = Tier.parse(key);
+                } catch (IllegalArgumentException e) {
+                    log.warning("Unknown tier '" + key + "' under tasks - use common/uncommon/rare/epic/legendary");
+                    continue;
+                }
+                int i = 0;
+                for (Map<?, ?> m : tasks.getMapList(key)) {
+                    i++;
+                    try {
+                        pool.get(tier).add(parseTask(tier, m));
+                    } catch (Exception e) {
+                        log.warning("Skipping " + key + " task #" + i + ": " + e.getMessage());
+                    }
+                }
             }
         }
-        log.info("Loaded " + pool.size() + " tasks.");
+        StringBuilder sb = new StringBuilder("Loaded tasks:");
+        for (Tier t : Tier.values()) sb.append(' ').append(t.display()).append('=').append(pool.get(t).size());
+        log.info(sb.toString());
 
         setAutoSpin(cfg.getInt("auto-spin-minutes", 0), false);
     }
 
-    private Task parseTask(Map<?, ?> m) {
+    private Task parseTask(Tier tier, Map<?, ?> m) {
         Object typeObj = m.get("type");
         if (typeObj == null) throw new IllegalArgumentException("missing 'type'");
         TaskType type = TaskType.valueOf(typeObj.toString().trim().toUpperCase(Locale.ROOT));
@@ -120,7 +151,7 @@ public final class GameManager {
             validateTarget(type, target);
         }
         String name = m.get("name") != null ? m.get("name").toString() : autoName(type, target, amount);
-        return new Task(type, target, amount, name);
+        return new Task(tier, type, target, amount, name);
     }
 
     private void validateTarget(TaskType type, String target) {
@@ -163,23 +194,33 @@ public final class GameManager {
         };
     }
 
-    public List<Task> getPool() {
+    public Map<Tier, List<Task>> getPool() {
         return pool;
+    }
+
+    public Tier.Settings settings(Tier t) {
+        return tierSettings.get(t);
+    }
+
+    private int totalTasks() {
+        int n = 0;
+        for (List<Task> l : pool.values()) n += l.size();
+        return n;
     }
 
     // ------------------------------------------------------------ scoreboard
 
     public void setupScoreboard() {
         scoreboard = Bukkit.getScoreboardManager().getNewScoreboard();
-        objective = scoreboard.registerNewObjective("drinks", Criteria.DUMMY,
-                Component.text("Drinks", NamedTextColor.GOLD, TextDecoration.BOLD));
+        objective = scoreboard.registerNewObjective("sips", Criteria.DUMMY,
+                Component.text("Sips", NamedTextColor.GOLD, TextDecoration.BOLD));
         objective.setDisplaySlot(DisplaySlot.SIDEBAR);
         for (Player p : Bukkit.getOnlinePlayers()) onJoin(p);
     }
 
     private void refreshScore(Player p) {
         if (objective == null) return;
-        objective.getScore(p.getName()).setScore(drinks.getOrDefault(p.getUniqueId(), 0));
+        objective.getScore(p.getName()).setScore(sips.getOrDefault(p.getUniqueId(), 0));
     }
 
     public void onJoin(Player p) {
@@ -195,49 +236,60 @@ public final class GameManager {
 
     // ------------------------------------------------------------- spinning
 
-    public boolean isIdle() {
-        return state == State.IDLE;
-    }
-
-    /** Start the slot-machine spin. Returns an error message, or null on success. */
-    public String spin() {
-        if (state != State.IDLE) return "A round is already running. Use /drink skip or /drink stop.";
-        if (pool.isEmpty()) return "No valid tasks configured - check config.yml and the server log.";
-        if (participants().isEmpty()) return "Nobody to play (spectators don't count).";
-
-        // Avoid the same task twice in a row when possible
-        Task chosen;
-        do {
-            chosen = pool.get(random.nextInt(pool.size()));
-        } while (pool.size() > 1 && chosen.equals(lastTask));
-        final Task finalTask = chosen;
-
-        state = State.SPINNING;
-        runSpinFrame(0, finalTask);
+    /** Weighted rarity roll, only over tiers that actually have tasks. */
+    private Tier rollTier() {
+        int total = 0;
+        for (Tier t : Tier.values()) {
+            if (!pool.get(t).isEmpty()) total += tierSettings.get(t).weight();
+        }
+        if (total <= 0) return null;
+        int r = random.nextInt(total);
+        for (Tier t : Tier.values()) {
+            if (pool.get(t).isEmpty()) continue;
+            r -= tierSettings.get(t).weight();
+            if (r < 0) return t;
+        }
         return null;
     }
 
-    private void runSpinFrame(int frame, Task finalTask) {
-        if (state != State.SPINNING) return;
+    /**
+     * Start the spin. {@code forced} picks the tier (for testing), or null for a weighted roll.
+     * Returns an error message, or null on success.
+     */
+    public String spin(Tier forced) {
+        if (state != State.IDLE) return "A round is already running. Use /drink skip or /drink stop.";
+        if (totalTasks() == 0) return "No valid tasks configured - check config.yml and the server log.";
+        if (participants().isEmpty()) return "Nobody to play (spectators don't count).";
 
-        if (frame >= spinFrames) {
-            revealAndStart(finalTask);
-            return;
+        Tier tier = forced != null ? forced : rollTier();
+        if (tier == null) return "Every tier with tasks has weight 0 - check config.yml.";
+        List<Task> tierTasks = pool.get(tier);
+        if (tierTasks.isEmpty()) return "There are no " + tier.display() + " tasks in the config.";
+
+        Task chosen;
+        do {
+            chosen = tierTasks.get(random.nextInt(tierTasks.size()));
+        } while (tierTasks.size() > 1 && chosen.equals(lastTask));
+        final Task task = chosen;
+
+        List<Effects.Step> steps = new ArrayList<>();
+        Effects.addRarityRoll(steps, tier, random);
+        Effects.addTierReveal(steps, tier, tierSettings.get(tier));
+        Effects.addTaskRoll(steps, tierTasks, tier, taskRollFrames, random);
+        steps.add(new Effects.Step(4, () -> revealAndStart(task)));
+
+        state = State.SPINNING;
+        runStep(steps, 0);
+        return null;
+    }
+
+    private void runStep(List<Effects.Step> steps, int i) {
+        if (state != State.SPINNING || i >= steps.size()) return;
+        steps.get(i).action().run();
+        if (i + 1 < steps.size()) {
+            long delay = Math.max(1, steps.get(i + 1).delay());
+            spinTask = Bukkit.getScheduler().runTaskLater(plugin, () -> runStep(steps, i + 1), delay);
         }
-        Task shown = pool.get(random.nextInt(pool.size()));
-        Title title = Title.title(
-                Component.text(shown.name(), NamedTextColor.YELLOW),
-                Component.text("Spinning...", NamedTextColor.GRAY),
-                Title.Times.times(Duration.ZERO, Duration.ofMillis(1500), Duration.ZERO));
-        // Pitch rises as the wheel slows down
-        float pitch = 0.8f + (frame / (float) spinFrames) * 1.0f;
-        for (Player p : Bukkit.getOnlinePlayers()) {
-            p.showTitle(title);
-            p.playSound(p.getLocation(), Sound.BLOCK_NOTE_BLOCK_HAT, 1f, pitch);
-        }
-        // Delay grows each frame, so the spin slows down like a real wheel
-        long delay = 2L + (long) (frame * frame) / 40L;
-        spinTask = Bukkit.getScheduler().runTaskLater(plugin, () -> runSpinFrame(frame + 1, finalTask), delay);
     }
 
     private void revealAndStart(Task task) {
@@ -246,23 +298,28 @@ public final class GameManager {
         progress.clear();
         baseline.clear();
         armed.clear();
+        Tier tier = task.tier();
+        Tier.Settings s = tierSettings.get(tier);
+        roundSeconds = s.roundSeconds();
 
         for (Player p : participants()) {
             if (task.type() == TaskType.OBTAIN) baseline.put(p.getUniqueId(), countItems(p, task));
         }
 
         Title title = Title.title(
-                Component.text(task.name(), NamedTextColor.GREEN, TextDecoration.BOLD),
-                Component.text("GO! First to finish wins - everyone else drinks", NamedTextColor.WHITE),
-                Title.Times.times(Duration.ofMillis(100), Duration.ofSeconds(3), Duration.ofMillis(500)));
+                Component.text(task.name(), tier.color(), TextDecoration.BOLD),
+                Component.text("GO!  ", NamedTextColor.WHITE, TextDecoration.BOLD)
+                        .append(Component.text("Losers: " + s.punishment(), tier.color())),
+                Title.Times.times(Duration.ofMillis(100), Duration.ofSeconds(4), Duration.ofMillis(500)));
         for (Player p : Bukkit.getOnlinePlayers()) {
             p.showTitle(title);
             p.playSound(p.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1f, 1f);
             p.showBossBar(bossBar);
         }
-        broadcast(Component.text("New task: ", NamedTextColor.GOLD)
-                .append(Component.text(task.name(), NamedTextColor.YELLOW, TextDecoration.BOLD))
-                .append(Component.text(" (" + formatTime(roundSeconds) + ")", NamedTextColor.GRAY)));
+        broadcast(Component.text("[" + tier.upper() + "] ", tier.color(), TextDecoration.BOLD)
+                .append(Component.text(task.name(), NamedTextColor.WHITE, TextDecoration.BOLD))
+                .append(Component.text("  -  losers: " + s.punishment()
+                        + "  (" + formatTime(roundSeconds) + ")", NamedTextColor.GRAY)));
 
         roundEndsAt = System.currentTimeMillis() + roundSeconds * 1000L;
         state = State.ACTIVE;
@@ -351,7 +408,9 @@ public final class GameManager {
         float frac = Math.min(1f, Math.max(0f, left / (roundSeconds * 1000f)));
         bossBar.progress(frac);
         bossBar.color(frac > 0.5f ? BossBar.Color.GREEN : frac > 0.2f ? BossBar.Color.YELLOW : BossBar.Color.RED);
-        bossBar.name(Component.text(current.name(), NamedTextColor.WHITE, TextDecoration.BOLD)
+        Tier tier = current.tier();
+        bossBar.name(Component.text("[" + tier.upper() + "] ", tier.color(), TextDecoration.BOLD)
+                .append(Component.text(current.name(), NamedTextColor.WHITE, TextDecoration.BOLD))
                 .append(Component.text("  " + formatTime((int) (left / 1000)), NamedTextColor.GRAY)));
     }
 
@@ -374,20 +433,22 @@ public final class GameManager {
     private void complete(Player winner) {
         if (state != State.ACTIVE) return;
         Task task = current;
+        Tier tier = task.tier();
+        Tier.Settings s = tierSettings.get(tier);
         endRound();
 
         wins.merge(winner.getUniqueId(), 1, Integer::sum);
         broadcast(Component.text(winner.getName(), NamedTextColor.GREEN, TextDecoration.BOLD)
-                .append(Component.text(" finished \"" + task.name() + "\" first! Everyone else drinks!", NamedTextColor.GOLD)));
+                .append(Component.text(" finished ", NamedTextColor.GOLD))
+                .append(Component.text(task.name(), tier.color()))
+                .append(Component.text(" first! Everyone else: ", NamedTextColor.GOLD))
+                .append(Component.text(s.punishment(), tier.color(), TextDecoration.BOLD)));
 
-        winner.showTitle(Title.title(
-                Component.text("YOU WIN!", NamedTextColor.GREEN, TextDecoration.BOLD),
-                Component.text("Everyone else drinks", NamedTextColor.WHITE)));
-        winner.playSound(winner.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1f, 1f);
-
+        Effects.celebrate(winner, tier);
         for (Player p : participants()) {
             if (p.equals(winner)) continue;
-            giveDrink(p, Component.text(winner.getName() + " beat you to it", NamedTextColor.GRAY));
+            giveDrink(p, tier, s.punishment(), s.sips(),
+                    Component.text(winner.getName() + " won", NamedTextColor.GRAY));
         }
     }
 
@@ -395,31 +456,28 @@ public final class GameManager {
         if (state != State.ACTIVE) return;
         Task task = current;
         endRound();
-        if (timeoutEveryoneDrinks) {
-            broadcast(Component.text("Time's up! Nobody finished \"" + task.name() + "\" - EVERYONE drinks!", NamedTextColor.RED));
+        if (timeoutEnabled) {
+            broadcast(Component.text("Time's up! Nobody finished \"" + task.name() + "\" - everyone: "
+                    + timeoutPunishment, NamedTextColor.RED));
             for (Player p : participants()) {
-                giveDrink(p, Component.text("Nobody finished in time", NamedTextColor.GRAY));
+                giveDrink(p, Tier.COMMON, timeoutPunishment, timeoutSips,
+                        Component.text("time's up", NamedTextColor.GRAY));
             }
         } else {
             broadcast(Component.text("Time's up! Nobody finished \"" + task.name() + "\".", NamedTextColor.YELLOW));
         }
     }
 
-    private void giveDrink(Player p, Component reason) {
+    private void giveDrink(Player p, Tier tier, String punishment, int amount, Component reason) {
         UUID id = p.getUniqueId();
-        int had = drinks.getOrDefault(id, 0);
-        if (drinkCap > 0 && had >= drinkCap) {
-            p.showTitle(Title.title(
-                    Component.text("WATER BREAK", NamedTextColor.AQUA, TextDecoration.BOLD),
-                    Component.text("You've hit the drink cap - have water instead", NamedTextColor.WHITE)));
-            p.playSound(p.getLocation(), Sound.ITEM_BUCKET_FILL, 1f, 1f);
+        int had = sips.getOrDefault(id, 0);
+        if (sipCap > 0 && had + amount > sipCap) {
+            Effects.waterBreak(p);
             return;
         }
-        drinks.put(id, had + 1);
+        sips.put(id, had + amount);
         refreshScore(p);
-        p.showTitle(Title.title(Component.text("DRINK!", NamedTextColor.RED, TextDecoration.BOLD), reason));
-        p.playSound(p.getLocation(), Sound.ENTITY_GENERIC_DRINK, 1f, 1f);
-        p.playSound(p.getLocation(), Sound.ENTITY_VILLAGER_NO, 1f, 1f);
+        Effects.drink(p, tier, punishment, reason);
     }
 
     private void endRound() {
@@ -456,7 +514,7 @@ public final class GameManager {
         }
         long ticks = minutes * 60L * 20L;
         autoTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            if (state == State.IDLE && !participants().isEmpty()) spin();
+            if (state == State.IDLE && !participants().isEmpty()) spin(null);
         }, ticks, ticks);
         if (announce) {
             broadcast(Component.text("Auto-spin: a new task every " + minutes + " min (when no round is running).", NamedTextColor.GOLD));
@@ -465,23 +523,24 @@ public final class GameManager {
 
     // --------------------------------------------------------------- scores
 
-    public void sendScores(org.bukkit.command.CommandSender to) {
-        if (drinks.isEmpty() && wins.isEmpty()) {
+    public void sendScores(CommandSender to) {
+        if (sips.isEmpty() && wins.isEmpty()) {
             to.sendMessage(Component.text("No scores yet - /drink spin to start!", NamedTextColor.GRAY));
             return;
         }
         to.sendMessage(Component.text("--- DrinkCraft scores ---", NamedTextColor.GOLD, TextDecoration.BOLD));
-        Set<UUID> all = new HashSet<>(drinks.keySet());
+        Set<UUID> all = new HashSet<>(sips.keySet());
         all.addAll(wins.keySet());
         all.stream()
                 .sorted(Comparator.comparingInt((UUID u) -> wins.getOrDefault(u, 0)).reversed())
                 .forEach(u -> to.sendMessage(Component.text(names.getOrDefault(u, "?"), NamedTextColor.YELLOW)
                         .append(Component.text("  wins: " + wins.getOrDefault(u, 0)
-                                + "   drinks: " + drinks.getOrDefault(u, 0), NamedTextColor.WHITE))));
+                                + "   sips: " + sips.getOrDefault(u, 0)
+                                + (sipCap > 0 ? "/" + sipCap : ""), NamedTextColor.WHITE))));
     }
 
     public void resetScores() {
-        drinks.clear();
+        sips.clear();
         wins.clear();
         setupScoreboard(); // fresh scoreboard with zeroed sidebar
         broadcast(Component.text("Scores reset.", NamedTextColor.GRAY));

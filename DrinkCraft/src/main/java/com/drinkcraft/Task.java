@@ -5,12 +5,13 @@ import java.util.Locale;
 /**
  * One task in the pool.
  *
+ * @param tier   rarity tier
  * @param type   what kind of task
  * @param target normalised id like "diamond", "*_log" or "any" (may be null)
  * @param amount how many (for REACH_Y_* this holds the Y level)
  * @param name   display name
  */
-public record Task(TaskType type, String target, int amount, String name) {
+public record Task(Tier tier, TaskType type, String target, int amount, String name) {
 
     /** Normalise a config id: lowercase, strip "minecraft:". */
     public static String normalise(String raw) {

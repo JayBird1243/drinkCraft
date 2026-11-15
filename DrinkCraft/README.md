@@ -40,32 +40,51 @@ To let friends join:
 ## 4. Play
 | Command | What it does |
 |---|---|
-| `/drink spin` | Spins the slot machine and starts a round |
+| `/drink spin` | Rolls a rarity, then a task, and starts a round |
+| `/drink spin legendary` | Forces a tier (good for testing each animation) |
+| `/drink odds` | Shows each tier's chance and its punishment |
 | `/drink skip` | Cancels this task (no drinks) and spins a new one |
 | `/drink stop` | Cancels the round (no drinks) |
 | `/drink auto 10` | Auto-spins a new task every 10 minutes (`/drink auto off` turns it off) |
 | `/drink scores` | Shows wins and drinks per player |
 | `/drink reset` | Resets scores and the drink cap |
-| `/drink tasks` | Lists the task pool |
+| `/drink tasks` | Lists every task, grouped by tier |
 | `/drink reload` | Reloads `config.yml` after you edit it |
 
 `/dc` is a shortcut for `/drink`.
+
+### Rarity tiers
+Each spin rolls a rarity first, then picks a task from that tier.
+
+| Tier | Chance | Losers | Spin animation |
+|---|---|---|---|
+| Common | 45% | Take a sip | Quick grey reveal |
+| Uncommon | 28% | Take 3 sips | Green, chimes, sparkles |
+| Rare | 15% | Drink half your drink | ✦ Blue, rising amethyst chimes, light particles |
+| Epic | 8% | Finish your drink | ✦✦ Purple flicker, beacon sound, magic particles, chat announcement |
+| Legendary | 4% | Take a shot | Screen goes dark, a heartbeat speeds up, then lightning, a dragon roar, gold flashing ★ LEGENDARY ★ and totem particles |
+
+The odds, time limit and punishment for each tier are all set in `config.yml`. Losing an Epic or Legendary round also plays a thunder crack. The sidebar counts **sips**, where 12 sips is about one drink.
 
 How a round works:
 - A boss bar shows the task and the time left.
 - Progress on counted tasks (e.g. "kill 3 zombies") shows above your hotbar.
 - The winner gets a **YOU WIN!** screen and everyone else gets **DRINK!**
 - The sidebar keeps a running drink count for each player.
-- If nobody finishes before the timer runs out, everyone drinks. You can turn this off in the config.
-- Each player has a drink cap, 15 by default. After that, they get a "water break" screen instead of a drink.
+- If nobody finishes before the timer runs out, everyone takes a sip. You can change this in the config.
+- Each player has a cap of 60 sips, which you can change. A punishment that would push someone over it becomes a "water break" instead.
 - Spectators are left out, so `/gamemode spectator` lets someone sit out.
 
 ## 5. Customize tasks
 Edit `plugins/DrinkCraft/config.yml`, then run `/drink reload`. Each task looks like this:
 
 ```yaml
-- { type: KILL, target: zombie, amount: 3, name: "Kill 3 zombies" }
+tasks:
+  rare:
+    - { type: KILL, target: zombie, amount: 5, name: "Kill 5 zombies" }
 ```
+
+Put each task under `common`, `uncommon`, `rare`, `epic` or `legendary`.
 
 The available types are listed at the top of the config.
 
