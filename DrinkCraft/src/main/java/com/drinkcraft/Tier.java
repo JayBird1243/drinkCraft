@@ -10,7 +10,9 @@ public enum Tier {
     UNCOMMON("Uncommon", NamedTextColor.GREEN, NamedTextColor.DARK_GREEN, 0.8f),
     RARE("Rare", NamedTextColor.AQUA, NamedTextColor.BLUE, 1.0f),
     EPIC("Epic", NamedTextColor.LIGHT_PURPLE, NamedTextColor.DARK_PURPLE, 1.3f),
-    LEGENDARY("Legendary", NamedTextColor.GOLD, NamedTextColor.YELLOW, 1.7f);
+    LEGENDARY("Legendary", NamedTextColor.GOLD, NamedTextColor.YELLOW, 1.7f),
+    /** The weird stuff: hitman, quick maths, first to die... Config key: "mystery". */
+    MYSTERY("???", NamedTextColor.DARK_AQUA, NamedTextColor.LIGHT_PURPLE, 0.5f);
 
     private final String display;
     private final NamedTextColor color;
@@ -31,9 +33,15 @@ public enum Tier {
     public String upper() { return display.toUpperCase(Locale.ROOT); }
 
     public static Tier parse(String s) {
-        return valueOf(s.trim().toUpperCase(Locale.ROOT));
+        String k = s.trim();
+        if (k.equals("???")) return MYSTERY;
+        return valueOf(k.toUpperCase(Locale.ROOT));
     }
 
-    /** Per-tier settings loaded from config. */
-    public record Settings(int weight, int roundSeconds, String punishment, int sips) {}
+    /**
+     * Per-tier settings loaded from config.
+     * lastPunishment/lastSips are for "last one drinks" rounds (harsher than normal).
+     */
+    public record Settings(int weight, int roundSeconds, String punishment, int sips, int points,
+                           String lastPunishment, int lastSips) {}
 }

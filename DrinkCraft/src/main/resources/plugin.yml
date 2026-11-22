@@ -8,8 +8,13 @@ authors: [DrinkCraft]
 commands:
   drink:
     description: DrinkCraft game controls
-    usage: /drink <spin [tier]|skip|stop|auto|scores|odds|tasks|reset|reload>
+    usage: /drink <start [ffa|teams]|end|pause|resume|lobby|team|spin [tier]|skip|stop|auto|scores|odds|tasks|reset|reload>
     aliases: [dc]
+    permission: drinkcraft.use
+
+  skip:
+    description: Use your one skip per game - rerolls the current task for everyone
+    usage: /skip
     permission: drinkcraft.use
 
 permissions:

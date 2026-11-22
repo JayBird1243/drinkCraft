@@ -1,56 +1,296 @@
+# Don't change this. When the plugin updates, an older config is moved to config-old.yml
+# and replaced with the new one automatically.
+config-version: 2
+
 # ============================================================
 #  DrinkCraft - first to finish the task wins, everyone else drinks
 # ============================================================
 #
 # Each spin rolls a RARITY first, then a task from that rarity.
-# Higher rarities are rarer, harder, get a bigger animation and
-# make the losers drink more.
+# Higher rarities are rarer, take more effort, get a bigger animation
+# and make the losers drink more.
+#   "???" (mystery) is a wildcard rarity full of odd tasks like Hitman.
+#   Legendary tasks are big BACKGROUND challenges (see "legendary:" below).
 #
-# "sips" is how much each punishment counts toward the scoreboard
-# and the cap below. Rough guide: 12 sips ~ one full drink.
+# "sips" is how much each punishment counts on the scoreboard.
+# Rough guide: 12 sips ~ one full drink.
 # ------------------------------------------------------------
 
 tiers:
   common:
-    weight: 45                 # relative chance - higher = more often
-    round-time-seconds: 240
+    weight: 55                 # chance at the START of the game
+    late-weight: 15            # chance once the game has been going for scaling.minutes
+    round-time-seconds: 120
     punishment: "Take a sip"
     sips: 1
+    points: 1                  # what the winner scores
+    last-one-punishment: "Take 3 sips"     # (no longer used - unfinished players drink the normal amount)
+    last-one-sips: 3
   uncommon:
-    weight: 28
-    round-time-seconds: 420
+    weight: 30
+    late-weight: 22
+    round-time-seconds: 210
     punishment: "Take 3 sips"
     sips: 3
+    points: 2
+    last-one-punishment: "Take 6 sips"
+    last-one-sips: 6
   rare:
-    weight: 15
-    round-time-seconds: 600
-    punishment: "Drink half your drink"
-    sips: 6
-  epic:
     weight: 8
-    round-time-seconds: 900
-    punishment: "Finish your drink"
+    late-weight: 28
+    round-time-seconds: 300
+    punishment: "Take 5 sips"
+    sips: 5
+    points: 3
+  epic:
+    weight: 2
+    late-weight: 20
+    round-time-seconds: 450
+    punishment: "Take 8 sips"
+    sips: 8
+    points: 5
+  mystery:                     # the "???" tier - odd tasks, rule cards and modifiers
+    weight: 5
+    late-weight: 15
+    round-time-seconds: 300
+    punishment: "Take 10 sips"
+    sips: 10
+    points: 4
+    last-one-punishment: "Finish a whole drink or take a shot"
+    last-one-sips: 12
+  legendary:                   # background challenges - see "legendary:" below
+    weight: 4                  # only used if legendary.background is false
+    round-time-seconds: 1200   # only used if legendary.background is false
+    punishment: "Finish a whole drink or take a shot"
     sips: 12
-  legendary:
-    weight: 4
-    round-time-seconds: 1200
-    punishment: "Take a shot"
-    sips: 12
+    points: 10
 
-# If nobody finishes in time:
+# ------------------------------------------------------------
+#  Scaling: easy tiers come up most at the start, when nobody has anything, and
+#  the harder ones take over as the night goes on. Each tier's chance slides from
+#  "weight" to "late-weight" over this many minutes after /drink start.
+#  /drink odds shows the odds right now.
+# ------------------------------------------------------------
+scaling:
+  enabled: true
+  minutes: 90
+
+# Hard time limit on a game started with /drink start. The time left shows on the
+# sidebar, with warnings at 30, 15, 5 and 1 minutes; at 0 the game ends (awards and
+# final scores). Pauses don't count. 0 = no limit.
+game:
+  length-minutes: 90
+  # The game also ends once this many legendaries have been completed (whichever
+  # comes first). 0 = off.
+  end-after-legendaries: 3
+
+# The lobby: from the moment the server starts, everyone is held in adventure mode
+# (no breaking, placing, crafting, fighting or damage) until a game's first task is
+# rolled. Players in creative are left alone so the host can build. After a game,
+# everyone stays free; /drink lobby puts them back.
+lobby:
+  adventure-until-start: true
+  zone-radius: 10              # in the lobby, players stay within this many blocks of the world spawn
+                               # (a visible border marks the edge). 0 = they can wander anywhere
+
+# /drink start
+start:
+  intro-pace: 1.0              # how unhurried the opening is. 1.0 is roughly 55 seconds from /drink start to GO;
+                               # 1.3 = slower, 0.8 = the original speed
+  easy-rounds: 3               # the first rolls of a game only use tasks marked  early: true
+                               # (surface-level things you can do with nothing: wood, flowers,
+                               # animals, simple wooden crafts). 0 = off.
+  lock-until-go: true          # nobody can touch anything until the first task says GO
+  gather-in-circle: true       # teleport everyone into a circle, facing the middle and held on
+                               # their spot until GO. The circle grows with the player count.
+  circle-at: spawn             # spawn = around the world spawn point
+                               # starter = around whoever typed /drink start
+
+# ------------------------------------------------------------
+#  "Last one drinks" rounds: sometimes a quick task is played the other way
+#  round - EVERYONE has to do it, and only the last one drinks (more than usual).
+#  The first to finish still gets the points.
+#  It only happens on tasks where it fits (quick common / uncommon / ??? tasks).
+#  Force it on or off for one task with  last-one: true / false  on that task.
+# ------------------------------------------------------------
+last-one:
+  chance-percent: 20           # how often a fitting task is played this way
+  min-players: 3               # with 2 players it would just be a normal race
+  time-cut-percent: 50         # every player who finishes cuts the time left by this much (0 = off)
+  min-seconds: 20              # ...but never below this
+
+# Win this many rounds in a row and you're ON FIRE: while it lasts, losers drink
+# extra every time you win. Whoever beats you to a task gets bonus points.
+on-fire:
+  streak: 3
+  extra-sips: 2
+  breaker-bonus-points: 2
+
+# Dying costs a drink - except when dying is part of the round
+# (first to die, Hitman, boss fights, 1 heart, set yourself on fire...).
+death-tax:
+  enabled: true
+  sips: 1
+
+# Rule cards (??? tier): break the rule, drink.
+rules:
+  penalty-sips: 1
+  cooldown-seconds: 5          # can't be penalised more often than this
+
+# ------------------------------------------------------------
+#  Legendary = big BACKGROUND challenges.
+#  They run alongside the normal rounds, each with its own gold boss bar,
+#  until someone finishes them. The first is revealed on the first /drink spin
+#  of the night, then another one is ADDED every interval (they stack, up to
+#  max-active).
+# ------------------------------------------------------------
+legendary:
+  background: true
+  start-count: 1               # how many the opening reveals
+  vote-seconds: 10             # each new legendary is a vote between 3 (0 = no vote, just random)
+  auto-start: true             # false = only add them with /drink legendary new
+  interval-minutes: 30         # then a new one is added this often
+  max-active: 3                # most that can run at once
+
+# ------------------------------------------------------------
+#  Hitman: everyone gets a secret target and hunts them down from wherever
+#  they are. Nobody is teleported. You get a compass and an arrow to your target.
+# ------------------------------------------------------------
+hitman:
+  speed-when-chasing: true     # sprinting TOWARDS your target gives a speed boost; running away gives nothing.
+                               # It scales with distance and drops off up close so the fight is fair:
+  fight-range: 15              #   closer than this: no boost
+  speed-2-distance: 50         #   15-50 blocks: Speed I,  50-100: Speed II
+  speed-3-distance: 100        #   further than this: Speed III
+  # Optional extras, all off:
+  teleport: false              # true = scatter everyone before the hunt
+  radius: 120                  #   scatter within this many blocks of a random player
+  min-distance: 40             #   nobody lands closer than this to anyone else
+  pulse-seconds: 0             # everyone glows through walls this often (0 = off)
+  heartbeat-range: 0           # hear a heartbeat when YOUR hunter is this close (0 = off)
+  zone: false                  # shrinking wall. Needs teleport: true
+  zone-min-radius: 25
+  zone-shrink-seconds: 300
+
+# ------------------------------------------------------------
+#  Arena: after a warning, everyone is teleported into a tight ring for a brawl
+#  to the death. Keep-inventory is on for the fight. When you die you respawn
+#  where you were standing before it started, and survivors are sent back at the
+#  end. Drinks go by death order: the first to die gets the ??? punishment in
+#  full, later deaths get fewer sips, the last one standing drinks nothing.
+# ------------------------------------------------------------
+arena:
+  warning-seconds: 5           # countdown before the teleport
+  radius: 8                    # how far from the middle everyone lands
+  fight-seconds: 90           # if it isn't over by then, survivors take 3 sips
+
+# /drink pause and /drink resume are votes. They pass once this share of the players
+# has voted (50 = half: 1 of 2, 2 of 3, 2 of 4, 3 of 5). While paused, every timer
+# stops, nothing counts, and everyone is held in place and can't be hurt.
+# Operators can skip the vote with /drink pause now and /drink resume now.
+pause:
+  vote-percent: 50
+
+# Turbo round (???): how long everyone gets for all the tasks.
+turbo:
+  seconds: 120
+
+# "A Regular Task" (???): how long the last player's debuff lasts.
+regular-task:
+  debuff-seconds: 180
+
+# Heads or tails: how long everyone has to call it in chat.
+coin-flip:
+  seconds: 10
+
+# Turn off Minecraft's own locator bar (the strip on the XP bar that points at
+# other players), so nobody can be tracked for free. Set false to leave it alone;
+# to turn it back on, also run:  /gamerule locator_bar true
+disable-locator-bar: true
+
+# ------------------------------------------------------------
+#  Chat questions: MATH, TRIVIA, UNSCRAMBLE and TYPING rounds are answered by
+#  typing in chat. Capitals and punctuation don't matter. Add your own below.
+# ------------------------------------------------------------
+chat:
+  round-seconds: 25            # these rounds are short; the answer is revealed if nobody gets it
+  trivia:
+    # Minecraft
+    - { q: "Which mob explodes?", a: [creeper] }
+    - { q: "What do you feed a wolf to tame it?", a: [bone, bones, a bone] }
+    - { q: "How many planks do you get from one log?", a: ["4", four] }
+    - { q: "How many obsidian blocks make the smallest Nether portal (no corners)?", a: ["10", ten] }
+    - { q: "What does a creeper drop when you kill it?", a: [gunpowder, gun powder] }
+    - { q: "Which mob drops ender pearls?", a: [enderman, endermen, an enderman] }
+    - { q: "What is the biggest stack of cobblestone you can hold in one slot?", a: ["64", sixty four, sixty-four] }
+    - { q: "Which dimension does the Ender Dragon live in?", a: [the end, end] }
+    - { q: "How many iron ingots does a bucket take?", a: ["3", three] }
+    - { q: "How many diamonds does a diamond pickaxe take?", a: ["3", three] }
+    - { q: "How many wool does a bed take?", a: ["3", three] }
+    - { q: "What do you get when you smelt sand?", a: [glass] }
+    - { q: "What do you throw to find a stronghold?", a: [eye of ender, eyes of ender, ender eye, an eye of ender] }
+    - { q: "How many eyes of ender does a full End portal hold?", a: ["12", twelve] }
+    - { q: "Who is the original creator of Minecraft?", a: [notch, markus persson, persson] }
+    - { q: "Which studio makes Minecraft?", a: [mojang, mojang studios] }
+    - { q: "What is the lowest pickaxe that can mine obsidian?", a: [diamond, diamond pickaxe, a diamond pickaxe] }
+    - { q: "How many hearts does a player have at full health?", a: ["10", ten] }
+    - { q: "Which animal do you shear for wool?", a: [sheep, a sheep] }
+    - { q: "Which block do you need to make a Nether portal?", a: [obsidian] }
+    - { q: "What do you light a Nether portal with?", a: [flint and steel, flint & steel, a flint and steel, fire, fire charge] }
+    - { q: "Which mob teleports when you look at it?", a: [enderman, endermen, an enderman] }
+    - { q: "What do zombies drop?", a: [rotten flesh, flesh] }
+    - { q: "What is a golden apple crafted from besides an apple?", a: [gold, gold ingots, gold ingot, 8 gold ingots] }
+    - { q: "How many sticks do you get from two planks?", a: ["4", four] }
+    # General
+    - { q: "What is the capital of Canada?", a: [ottawa] }
+    - { q: "Which planet is closest to the sun?", a: [mercury] }
+    - { q: "How many sides does a hexagon have?", a: ["6", six] }
+    - { q: "How many days are in a leap year?", a: ["366"] }
+    - { q: "What is the largest ocean on Earth?", a: [pacific, the pacific, pacific ocean, the pacific ocean] }
+    - { q: "What is the chemical symbol for gold?", a: [au] }
+    - { q: "How many minutes are in two hours?", a: ["120"] }
+    - { q: "How many players does a soccer team have on the field?", a: ["11", eleven] }
+    - { q: "What colour do you get when you mix blue and yellow?", a: [green] }
+    - { q: "How many legs does a spider have?", a: ["8", eight] }
+  # UNSCRAMBLE: one word is picked and its letters shuffled
+  words: [creeper, enderman, diamond, obsidian, pickaxe, villager, redstone, netherite, zombie, skeleton,
+          furnace, bedrock, emerald, cobblestone, enchant, minecart, pumpkin, beacon, anvil, potion]
+  # TYPING: first to type the phrase wins
+  phrases:
+    - "never dig straight down"
+    - "creeper aw man"
+    - "one more round then bed"
+    - "i am definitely not drunk"
+    - "who took my diamonds"
+    - "the cake is not a lie"
+    - "punch a tree get some wood"
+    - "bottoms up everybody"
+
+# No repeats: a task can't come up again until this % of its rarity has been
+# played since. 75 = with 20 common tasks, you'll see 15 others before a repeat.
+# (100 = go through the whole tier before anything repeats, 0 = fully random.)
+no-repeat-percent: 75
+
+# If nobody finishes a normal round in time:
 timeout:
   everyone-drinks: true
   punishment: "Take a sip"
   sips: 1
 
-# Session cap per player, in sips (0 = no cap). A punishment that would
-# push someone over the cap becomes a "water break" instead.
-# Reset with /drink reset.
-max-sips-per-player: 60
+# A ??? is guaranteed at least once every this many rolls (0 = off, just normal odds).
+mystery-every: 10
 
-# Auto-spin a new task every X minutes when no round is running (0 = off).
-# You can also change this in-game with /drink auto <minutes|off>.
-auto-spin-minutes: 0
+# Compasses point at the nearest other player. Within this many blocks they spin
+# instead, so you have to find them yourself (0 = always track).
+compass-off-distance: 25
+
+# true = the text in the middle of the screen uses the smaller subtitle size
+# (the big title line is left empty). false = the normal big Minecraft titles.
+small-titles: true
+
+# Auto-roll: a new task rolls this many seconds after the last one ends (0 = off).
+# /drink start always turns it on. Change in-game with /drink auto <seconds|off>.
+auto-spin-seconds: 3
 
 # Frames in the task slot-machine (after the rarity is revealed).
 task-roll-frames: 16
@@ -60,47 +300,155 @@ task-roll-frames: 16
 #
 #  type:   OBTAIN | CRAFT | KILL | EAT | BREAK | PLACE | FISH | TAME | BREED |
 #          SLEEP | ENTER_NETHER | ENTER_END | REACH_Y_BELOW | REACH_Y_ABOVE
+#   odd:   HITMAN       - everyone gets a secret target + tracking compass, first to kill THEIR target wins
+#          ARENA        - everyone is teleported together for a brawl to the death; drinks by death order
+#          TURBO        - <amount> common/uncommon tasks at once, each its own race
+#          REGULAR      - "A Regular Task": a simple common task; the LAST one to do it gets a debuff
+#          COINFLIP     - call heads or tails in chat; wrong call (or no call) drinks the tier's punishment
+#          MATH         - first to type the answer to a random sum in chat
+#          TRIVIA       - first to answer a trivia question in chat (see "chat:" above)
+#          UNSCRAMBLE   - first to unscramble a word in chat
+#          TYPING       - first to type a phrase in chat
+#          DIE          - first to die wins
+#          JUMP / SNEAK - jump / crouch <amount> times
+#          TRAVEL       - get <amount> blocks away from where you were at the spin
+#          STAND_ON     - stand on top of a <target> block
+#          RIDE         - be riding a <target> mob/vehicle
+#          WEAR         - wear <amount> armour pieces matching <target>
+#          ON_FIRE      - be on fire
+#          HEALTH_BELOW - get down to <amount> hearts or less
+#          LEVEL        - reach XP level <amount>
+#          STACK        - gain <amount> more of any ONE item than you had when the task started
+#          MINE_SET     - mine one of each block in a list: "*coal_ore, *iron_ore, ..." (ticks off as you go)
+#          COLLECT_SET  - hold one of each item in a list at once: "coal/*coal_ore, raw_iron, diamond"
+#                         (commas separate the items, "/" means either one counts)
+#          UNIQUE       - hold <amount> different kinds of item at once (27 = three inventory rows);
+#                         with a target, only matching kinds count ("*_wool" = colours of wool)
+#          ENCHANT      - enchant an item (target: any, or e.g. "diamond_*")
+#          ANVIL_KILL   - kill a mob with an anvil you dropped on it
+#          RETURN_TO_SENDER - kill a ghast by hitting its own fireball back at it
+#          MLG          - fall <amount>+ blocks and land in water you placed on the way down
+#          CURE         - cure a zombie villager (weakness + golden apple)
+#          GOLEM        - build any golem (iron, snow or copper) - the nearest player gets it
+#          STRUCTURE    - stand inside a <target> structure: fortress, bastion_remnant, monument,
+#                         village_plains, desert_pyramid, trial_chambers, ancient_city, mansion...
+#          LOOT_CHEST   - open or break a chest with natural loot: buried_treasure, shipwreck_treasure,
+#                         desert_pyramid, simple_dungeon, abandoned_mineshaft...
+#          TRADE        - trade with villagers <amount> times
+#          LONGSHOT     - hit something with an arrow from <amount>+ blocks
+#          BIG_FALL     - survive a fall of <amount>+ blocks
+#          SIPS         - be the first to drink <amount> sips (counted from when it starts)
+#          WIN_ROUNDS   - win <amount> normal rounds
+#          DRY_SPELL    - take no drinks for <amount> minutes
+#          LOW_HEALTH   - stay alive on 3 hearts or less for <amount> minutes
+#          BOSS         - EVERY player gets their own glowing <target> mob with <amount> HP, in
+#                         enchanted armour, spawned near them; first to kill THEIR OWN wins
+#          RULE         - not a race: a rule for <amount> minutes, break it and drink. target is one of
+#                         no_jumping, no_sprinting, no_crafting, no_eating, no_sneaking, pacifist,
+#                         touch_grass
+#          MODIFIER     - not a race: changes the game. target is one of
+#                         double (drinks x2 for <amount> rounds),
+#                         zoomies / moon (<amount> minutes), swap (everyone swaps places for 1 minute, then goes back), buddies (<amount> minutes), cheers (10 seconds: every 10 blocks anyone breaks = a sip for everyone),
+#                         gift (<amount> minutes: every task you complete gives you a random item),
+#                         swap_held (held items move to someone else),
+#                         double_time (it turns night and the server runs at 2x speed for <amount> minutes)
+#          JUMPSCARE    - disguised as a normal task, then a jumpscare. No penalty
+#          GIFT         - everyone gets a random item right away (not in the list by default)
+#  Rule cards, modifiers and jumpscares don't use up the roll: a real task rolls right after.
 #  target: Minecraft id (same as /give or /summon, e.g. diamond, creeper).
-#          "*_log"   = anything ending in _log      (put quotes around these)
+#          "*_log"    = anything ending in _log      (put quotes around these)
 #          "cooked_*" = anything starting with cooked_
-#          any       = anything at all
-#  amount: how many (default 1). OBTAIN only counts items gained after the spin.
+#          any        = anything at all
+#          hostile    = any hostile mob (KILL only)
+#  amount: how many (default 1). OBTAIN only counts items gained after the start.
 #  y:      height for REACH_Y_BELOW / REACH_Y_ABOVE.
 #  name:   what's shown on screen.
+#  time:   night = only rolls from just before sunset until dawn (SLEEP is night by default).
+#  last-one: true / false = allow or forbid "last one drinks" for this task.
+#  early:  true = can be one of the first few tasks of a game (see start.easy-rounds).
+#  biome:  [words] = only rolls when the game started in a biome whose id contains one of these.
 # ------------------------------------------------------------
 tasks:
 
   common:
-    - { type: OBTAIN, target: "*_log",       amount: 8,  name: "Get 8 logs" }
+    - { early: true, type: OBTAIN, target: "*_log",       amount: 8,  name: "Get 8 logs" }
     - { type: OBTAIN, target: cobblestone,   amount: 16, name: "Get 16 cobblestone" }
-    - { type: OBTAIN, target: wheat_seeds,   amount: 5,  name: "Get 5 seeds" }
-    - { type: OBTAIN, target: "*_sapling",   amount: 1,  name: "Get a sapling" }
-    - { type: OBTAIN, target: dandelion,     amount: 1,  name: "Pick a dandelion" }
-    - { type: OBTAIN, target: poppy,         amount: 1,  name: "Pick a poppy" }
+    - { early: true, type: OBTAIN, target: wheat_seeds,   amount: 5,  name: "Get 5 seeds" }
+    - { early: true, type: OBTAIN, target: "*_sapling",   amount: 1,  name: "Get a sapling" }
+    - { early: true, type: OBTAIN, target: dandelion,     amount: 1,  name: "Pick a dandelion" }
+    - { early: true, type: OBTAIN, target: poppy,         amount: 1,  name: "Pick a poppy" }
     - { type: OBTAIN, target: egg,           amount: 1,  name: "Get an egg" }
-    - { type: CRAFT,  target: crafting_table,            name: "Craft a crafting table" }
-    - { type: CRAFT,  target: wooden_pickaxe,            name: "Craft a wooden pickaxe" }
-    - { type: CRAFT,  target: chest,                     name: "Craft a chest" }
-    - { type: CRAFT,  target: "*_door",                  name: "Craft a door" }
-    - { type: CRAFT,  target: "*_boat",                  name: "Craft a boat" }
+    - { early: true, type: CRAFT,  target: crafting_table,            name: "Craft a crafting table" }
+    - { early: true, type: CRAFT,  target: wooden_pickaxe,            name: "Craft a wooden pickaxe" }
+    - { early: true, type: CRAFT,  target: chest,                     name: "Craft a chest" }
+    - { early: true, type: CRAFT,  target: "*_door",                  name: "Craft a door" }
+    - { early: true, type: CRAFT,  target: "*_boat",                  name: "Craft a boat" }
     - { type: CRAFT,  target: torch,                     name: "Craft torches" }
-    - { type: KILL,   target: chicken,       amount: 1,  name: "Kill a chicken" }
-    - { type: KILL,   target: cow,           amount: 1,  name: "Kill a cow" }
-    - { type: KILL,   target: pig,           amount: 1,  name: "Kill a pig" }
-    - { type: KILL,   target: sheep,         amount: 1,  name: "Kill a sheep" }
+    - { early: true, type: KILL,   target: chicken,       amount: 1,  name: "Kill a chicken" }
+    - { early: true, type: KILL,   target: cow,           amount: 1,  name: "Kill a cow" }
+    - { early: true, type: KILL,   target: pig,           amount: 1,  name: "Kill a pig" }
+    - { early: true, type: KILL,   target: sheep,         amount: 1,  name: "Kill a sheep" }
     - { type: EAT,    target: any,                       name: "Eat literally anything" }
-    - { type: BREAK,  target: "*_leaves",    amount: 15, name: "Break 15 leaves" }
-    - { type: BREAK,  target: short_grass,   amount: 10, name: "Break 10 grass" }
-    - { type: PLACE,  target: "*_sign",                  name: "Place a sign" }
+    - { early: true, type: BREAK,  target: "*_leaves",    amount: 15, name: "Break 15 leaves" }
+    - { early: true, type: BREAK,  target: short_grass,   amount: 10, name: "Break 10 grass" }
+    - { early: true, type: PLACE,  target: "*_sign",                  name: "Place a sign" }
     - { type: PLACE,  target: torch,         amount: 3,  name: "Place 3 torches" }
+    # niche crafts
+    - { early: true, type: CRAFT,  target: bowl,                      name: "Craft a bowl" }
+    - { early: true, type: CRAFT,  target: ladder,                    name: "Craft a ladder" }
+    - { early: true, type: CRAFT,  target: "*_fence_gate",            name: "Craft a fence gate" }
+    - { early: true, type: CRAFT,  target: "*_trapdoor",              name: "Craft a trapdoor" }
+    - { early: true, type: CRAFT,  target: "*_button",                name: "Craft a button" }
+    - { early: true, type: CRAFT,  target: "*_pressure_plate",        name: "Craft a pressure plate" }
+    - { type: CRAFT,  target: lever,                     name: "Craft a lever" }
+    - { early: true, type: CRAFT,  target: barrel,                    name: "Craft a barrel" }
+    - { type: CRAFT,  target: stone_sword,               name: "Craft a stone sword" }
+    - { early: true, type: CRAFT,  target: "*_chest_boat",            name: "Craft a boat with a chest" }
+    - { early: true, type: CRAFT,  target: "*_sign",                  name: "Craft a sign" }
+    # chat questions
+    - { type: TRIVIA,                                    name: "Trivia" }
+    - { type: TYPING,                                    name: "Typing race" }
+    - { type: UNSCRAMBLE,                                name: "Unscramble the word" }
+    # gamble: wrong call takes this tier's punishment (a sip here)
+    - { type: COINFLIP,                                  name: "Heads or tails" }
 
+
+    # ---- Biome-specific early tasks. They only come up when the game was started in a
+    # matching biome (the biome at the starting circle, which is the world spawn by default). A word matches
+    # any biome whose id contains it, so "forest" covers birch_forest, dark_forest, etc.
+    - { early: true, biome: [desert, beach],          type: OBTAIN, target: sand,          amount: 8, name: "Get 8 sand" }
+    - { early: true, biome: [desert, badlands],       type: OBTAIN, target: cactus,        amount: 2, name: "Get 2 cactus" }
+    - { early: true, biome: [badlands],               type: OBTAIN, target: red_sand,      amount: 8, name: "Get 8 red sand" }
+    - { early: true, biome: [plains, savanna],        type: RIDE,   target: horse,                    name: "Jump on a horse" }
+    - { early: true, biome: [sunflower],              type: OBTAIN, target: sunflower,     amount: 1, name: "Pick a sunflower" }
+    - { early: true, biome: [flower_forest, meadow],  type: OBTAIN, target: "*_tulip",     amount: 1, name: "Pick a tulip" }
+    - { early: true, biome: [birch],                  type: OBTAIN, target: birch_log,     amount: 8, name: "Get 8 birch logs" }
+    - { early: true, biome: [dark_forest],            type: OBTAIN, target: dark_oak_log,  amount: 8, name: "Get 8 dark oak logs" }
+    - { early: true, biome: [dark_forest, mushroom, swamp, taiga], type: OBTAIN, target: "*_mushroom", amount: 1, name: "Pick a mushroom" }
+    - { early: true, biome: [taiga, grove],           type: OBTAIN, target: spruce_log,    amount: 8, name: "Get 8 spruce logs" }
+    - { early: true, biome: [taiga],                  type: OBTAIN, target: sweet_berries, amount: 3, name: "Pick 3 sweet berries" }
+    - { early: true, biome: [snowy, ice, frozen, grove], type: OBTAIN, target: snowball,   amount: 8, name: "Get 8 snowballs" }
+    - { early: true, biome: [snowy, ice, frozen, grove], type: CRAFT, target: snow_block,             name: "Craft a snow block" }
+    - { early: true, biome: [jungle],                 type: OBTAIN, target: jungle_log,    amount: 8, name: "Get 8 jungle logs" }
+    - { early: true, biome: [jungle],                 type: OBTAIN, target: bamboo,        amount: 4, name: "Get 4 bamboo" }
+    - { early: true, biome: [jungle],                 type: OBTAIN, target: melon_slice,   amount: 1, name: "Get a melon slice" }
+    - { early: true, biome: [savanna],                type: OBTAIN, target: acacia_log,    amount: 8, name: "Get 8 acacia logs" }
+    - { early: true, biome: [swamp],                  type: OBTAIN, target: lily_pad,      amount: 1, name: "Get a lily pad" }
+    - { early: true, biome: [swamp],                  type: OBTAIN, target: blue_orchid,   amount: 1, name: "Pick a blue orchid" }
+    - { early: true, biome: [mangrove],               type: OBTAIN, target: mangrove_log,  amount: 8, name: "Get 8 mangrove logs" }
+    - { early: true, biome: [cherry],                 type: OBTAIN, target: cherry_log,    amount: 8, name: "Get 8 cherry logs" }
+    - { early: true, biome: [cherry],                 type: OBTAIN, target: pink_petals,   amount: 4, name: "Get 4 pink petals" }
+    - { early: true, biome: [pale_garden],            type: OBTAIN, target: pale_oak_log,  amount: 8, name: "Get 8 pale oak logs" }
+    - { early: true, biome: [ocean, beach, river],    type: OBTAIN, target: kelp,          amount: 2, name: "Get 2 kelp" }
+    - { early: true, biome: [river, swamp, beach, lush], type: OBTAIN, target: clay_ball,  amount: 4, name: "Get 4 clay balls" }
+    - { early: true, biome: [hills, peaks, slopes, stony, windswept], type: OBTAIN, target: cobblestone, amount: 8, name: "Get 8 cobblestone" }
   uncommon:
     - { type: OBTAIN, target: iron_ingot,    amount: 3,  name: "Get 3 iron ingots" }
     - { type: OBTAIN, target: coal,          amount: 10, name: "Get 10 coal" }
     - { type: OBTAIN, target: flint,         amount: 1,  name: "Get flint" }
-    - { type: OBTAIN, target: string,        amount: 2,  name: "Get 2 string" }
-    - { type: OBTAIN, target: bone,          amount: 2,  name: "Get 2 bones" }
-    - { type: OBTAIN, target: gunpowder,     amount: 1,  name: "Get gunpowder" }
+    - { time: night, type: OBTAIN, target: string,        amount: 2,  name: "Get 2 string" }
+    - { time: night, type: OBTAIN, target: bone,          amount: 2,  name: "Get 2 bones" }
+    - { time: night, type: OBTAIN, target: gunpowder,     amount: 1,  name: "Get gunpowder" }
     - { type: OBTAIN, target: "*_wool",      amount: 3,  name: "Get 3 wool" }
     - { type: OBTAIN, target: leather,       amount: 2,  name: "Get 2 leather" }
     - { type: OBTAIN, target: sugar_cane,    amount: 5,  name: "Get 5 sugar cane" }
@@ -112,85 +460,160 @@ tasks:
     - { type: CRAFT,  target: "*_bed",                   name: "Craft a bed" }
     - { type: CRAFT,  target: fishing_rod,               name: "Craft a fishing rod" }
     - { type: CRAFT,  target: lantern,                   name: "Craft a lantern" }
-    - { type: KILL,   target: zombie,        amount: 2,  name: "Kill 2 zombies" }
-    - { type: KILL,   target: skeleton,      amount: 1,  name: "Kill a skeleton" }
-    - { type: KILL,   target: spider,        amount: 1,  name: "Kill a spider" }
-    - { type: KILL,   target: creeper,       amount: 1,  name: "Kill a creeper" }
+    - { time: night, type: KILL,   target: zombie,        amount: 2,  name: "Kill 2 zombies" }
+    - { time: night, type: KILL,   target: skeleton,      amount: 1,  name: "Kill a skeleton" }
+    - { time: night, type: KILL,   target: spider,        amount: 1,  name: "Kill a spider" }
+    - { time: night, type: KILL,   target: creeper,       amount: 1,  name: "Kill a creeper" }
     - { type: EAT,    target: bread,                     name: "Eat bread" }
     - { type: EAT,    target: "cooked_*",                name: "Eat any cooked meat" }
-    - { type: EAT,    target: spider_eye,                name: "Eat a spider eye (gross)" }
+    - { time: night, type: EAT,    target: spider_eye,                name: "Eat a spider eye (gross)" }
     - { type: FISH,   target: any,           amount: 1,  name: "Catch a fish" }
     - { type: BREED,  target: any,           amount: 1,  name: "Breed two animals" }
-    - { type: TAME,   target: any,                       name: "Tame an animal" }
-    - { type: SLEEP,                                     name: "Sleep in a bed" }
+    - { type: SLEEP, time: night,                        name: "Sleep in a bed" }
     - { type: BREAK,  target: "*coal_ore",   amount: 5,  name: "Mine 5 coal ore" }
     - { type: BREAK,  target: "*iron_ore",   amount: 3,  name: "Mine 3 iron ore" }
     - { type: REACH_Y_ABOVE, y: 120,                     name: "Climb above Y=120" }
+    - { type: STACK,  amount: 64,                        name: "Get 64 more of any one item" }
+    # niche crafts
+    - { type: CRAFT,  target: smoker,                    name: "Craft a smoker" }
+    - { type: CRAFT,  target: campfire,                  name: "Craft a campfire" }
+    - { type: CRAFT,  target: composter,                 name: "Craft a composter" }
+    - { type: CRAFT,  target: grindstone,                name: "Craft a grindstone" }
+    - { type: CRAFT,  target: loom,                      name: "Craft a loom" }
+    - { type: CRAFT,  target: fletching_table,           name: "Craft a fletching table" }
+    - { type: CRAFT,  target: smithing_table,            name: "Craft a smithing table" }
+    - { type: CRAFT,  target: stonecutter,               name: "Craft a stonecutter" }
+    - { type: CRAFT,  target: shears,                    name: "Craft shears" }
+    - { type: CRAFT,  target: flint_and_steel,           name: "Craft flint and steel" }
+    - { type: CRAFT,  target: lightning_rod,             name: "Craft a lightning rod" }
+    - { type: CRAFT,  target: item_frame,                name: "Craft an item frame" }
+    - { type: CRAFT,  target: painting,                  name: "Craft a painting" }
+    - { type: CRAFT,  target: redstone_torch,            name: "Craft a redstone torch" }
+    - { type: CRAFT,  target: chiseled_bookshelf,        name: "Craft a chiseled bookshelf" }
+    # chat questions
+    - { type: TRIVIA,                                    name: "Trivia" }
+    - { type: MATH,                                      name: "Quick maths" }
+    - { type: UNSCRAMBLE,                                name: "Unscramble the word" }
+    - { type: TYPING,                                    name: "Typing race" }
+    # gamble: wrong call takes this tier's punishment (3 sips here)
+    - { type: COINFLIP,                                  name: "Heads or tails" }
 
+  # Rare/epic are about EFFORT, not luck - no hunting for a specific mob or biome.
   rare:
-    - { type: OBTAIN, target: diamond,       amount: 1,  name: "Get a diamond" }
-    - { type: OBTAIN, target: gold_ingot,    amount: 5,  name: "Get 5 gold ingots" }
-    - { type: OBTAIN, target: iron_ingot,    amount: 16, name: "Get 16 iron ingots" }
-    - { type: OBTAIN, target: obsidian,      amount: 1,  name: "Get obsidian" }
-    - { type: OBTAIN, target: emerald,       amount: 1,  name: "Get an emerald" }
-    - { type: OBTAIN, target: lapis_lazuli,  amount: 5,  name: "Get 5 lapis" }
-    - { type: OBTAIN, target: redstone,      amount: 10, name: "Get 10 redstone" }
-    - { type: OBTAIN, target: ender_pearl,   amount: 1,  name: "Get an ender pearl" }
-    - { type: OBTAIN, target: slime_ball,    amount: 1,  name: "Get a slimeball" }
-    - { type: OBTAIN, target: amethyst_shard, amount: 3, name: "Get 3 amethyst shards" }
-    - { type: CRAFT,  target: cake,                      name: "Craft a cake" }
-    - { type: CRAFT,  target: bookshelf,                 name: "Craft a bookshelf" }
-    - { type: CRAFT,  target: compass,                   name: "Craft a compass" }
-    - { type: CRAFT,  target: clock,                     name: "Craft a clock" }
-    - { type: CRAFT,  target: iron_chestplate,           name: "Craft an iron chestplate" }
-    - { type: CRAFT,  target: tnt,                       name: "Craft TNT" }
-    - { type: CRAFT,  target: diamond_sword,             name: "Craft a diamond sword" }
-    - { type: KILL,   target: enderman,      amount: 1,  name: "Kill an enderman" }
-    - { type: KILL,   target: witch,         amount: 1,  name: "Kill a witch" }
-    - { type: KILL,   target: zombie,        amount: 5,  name: "Kill 5 zombies" }
-    - { type: KILL,   target: creeper,       amount: 2,  name: "Kill 2 creepers" }
-    - { type: KILL,   target: player,        amount: 1,  name: "Kill another player" }
-    - { type: EAT,    target: golden_carrot,             name: "Eat a golden carrot" }
-    - { type: EAT,    target: pumpkin_pie,               name: "Eat pumpkin pie" }
-    - { type: EAT,    target: rabbit_stew,               name: "Eat rabbit stew" }
-    - { type: FISH,   target: any,           amount: 3,  name: "Catch 3 fish" }
-    - { type: TAME,   target: wolf,                      name: "Tame a wolf" }
-    - { type: BREED,  target: any,           amount: 3,  name: "Breed animals 3 times" }
-    - { type: BREAK,  target: "*diamond_ore", amount: 1, name: "Mine diamond ore" }
-    - { type: REACH_Y_BELOW, y: 0,                       name: "Get below Y=0" }
+    - { type: OBTAIN, target: iron_ingot,    amount: 10,  name: "Get 10 iron ingots" }
+    - { type: OBTAIN, target: gold_ingot,    amount: 3,   name: "Get 3 gold ingots" }
+    - { type: OBTAIN, target: obsidian,      amount: 1,   name: "Get obsidian" }
+    - { type: OBTAIN, target: lava_bucket,   amount: 1,   name: "Get a bucket of lava" }
+    - { type: OBTAIN, target: redstone,      amount: 8,   name: "Get 8 redstone" }
+    - { type: OBTAIN, target: "*_log",       amount: 64,  name: "Get a full stack of logs" }
+    - { type: OBTAIN, target: cobblestone,   amount: 128, name: "Get 2 stacks of cobblestone" }
+    - { type: OBTAIN, target: "cooked_*",    amount: 5,   name: "Cook 5 pieces of meat" }
+    - { type: CRAFT,  target: iron_chestplate,            name: "Craft an iron chestplate" }
+    - { type: CRAFT,  target: cake,                       name: "Craft a cake" }
+    - { type: CRAFT,  target: bookshelf,                  name: "Craft a bookshelf" }
+    - { type: CRAFT,  target: compass,                    name: "Craft a compass" }
+    - { type: CRAFT,  target: clock,                      name: "Craft a clock" }
+    - { type: CRAFT,  target: piston,                     name: "Craft a piston" }
+    - { type: CRAFT,  target: map,                        name: "Craft a map" }
+    - { type: KILL,   target: hostile,       amount: 5,   name: "Kill 5 hostile mobs" }
+    - { type: BREED,  target: any,           amount: 3,   name: "Breed animals 3 times" }
+    - { type: FISH,   target: any,           amount: 3,   name: "Catch 3 fish" }
+    - { type: REACH_Y_BELOW, y: 0,                        name: "Get below Y=0" }
+    - { type: REACH_Y_ABOVE, y: 150,                      name: "Climb above Y=150" }
+    - { type: UNIQUE, amount: 27,                         name: "Fill 3 rows with different items (27 kinds)" }
+    # niche crafts
+    - { type: CRAFT,  target: hopper,                     name: "Craft a hopper" }
+    - { type: CRAFT,  target: minecart,                   name: "Craft a minecart" }
+    - { type: CRAFT,  target: rail,                       name: "Craft rails" }
+    - { type: CRAFT,  target: crossbow,                   name: "Craft a crossbow" }
+    - { type: CRAFT,  target: dispenser,                  name: "Craft a dispenser" }
+    - { type: CRAFT,  target: note_block,                 name: "Craft a note block" }
+    - { type: CRAFT,  target: target,                     name: "Craft a target block" }
+    - { type: CRAFT,  target: blast_furnace,              name: "Craft a blast furnace" }
+    - { type: CRAFT,  target: cauldron,                   name: "Craft a cauldron" }
+    - { type: CRAFT,  target: armor_stand,                name: "Craft an armour stand" }
+    - { type: CRAFT,  target: cartography_table,          name: "Craft a cartography table" }
+    - { type: CRAFT,  target: "*_banner",                 name: "Craft a banner" }
+    - { type: CRAFT,  target: pumpkin_pie,                name: "Craft a pumpkin pie" }
+    # chat questions
+    - { type: TRIVIA,                                     name: "Trivia" }
+    - { type: MATH,                                       name: "Quick maths" }
 
   epic:
-    - { type: OBTAIN, target: diamond,       amount: 5,  name: "Get 5 diamonds" }
-    - { type: OBTAIN, target: ender_pearl,   amount: 3,  name: "Get 3 ender pearls" }
-    - { type: OBTAIN, target: "music_disc_*", amount: 1, name: "Get a music disc" }
-    - { type: OBTAIN, target: saddle,        amount: 1,  name: "Get a saddle" }
-    - { type: OBTAIN, target: name_tag,      amount: 1,  name: "Get a name tag" }
-    - { type: CRAFT,  target: golden_apple,              name: "Craft a golden apple" }
-    - { type: CRAFT,  target: enchanting_table,          name: "Craft an enchanting table" }
-    - { type: CRAFT,  target: jukebox,                   name: "Craft a jukebox" }
-    - { type: CRAFT,  target: anvil,                     name: "Craft an anvil" }
-    - { type: CRAFT,  target: diamond_pickaxe,           name: "Craft a diamond pickaxe" }
-    - { type: KILL,   target: slime,         amount: 1,  name: "Kill a slime" }
-    - { type: KILL,   target: pillager,      amount: 1,  name: "Kill a pillager" }
-    - { type: KILL,   target: zombie_villager, amount: 1, name: "Kill a zombie villager" }
-    - { type: EAT,    target: golden_apple,              name: "Eat a golden apple" }
-    - { type: TAME,   target: cat,                       name: "Tame a cat" }
-    - { type: BREAK,  target: spawner,       amount: 1,  name: "Break a mob spawner" }
-    - { type: BREAK,  target: "*emerald_ore", amount: 1, name: "Mine emerald ore" }
-    - { type: ENTER_NETHER,                              name: "Enter the Nether" }
-    - { type: REACH_Y_BELOW, y: -50,                     name: "Get below Y=-50" }
-    - { type: REACH_Y_ABOVE, y: 200,                     name: "Get above Y=200" }
+    - { type: OBTAIN, target: diamond,       amount: 3,   name: "Get 3 diamonds" }
+    - { type: OBTAIN, target: iron_ingot,    amount: 24,  name: "Get 24 iron ingots" }
+    - { type: OBTAIN, target: obsidian,      amount: 10,  name: "Get 10 obsidian" }
+    - { type: CRAFT,  target: diamond_pickaxe,            name: "Craft a diamond pickaxe" }
+    - { type: CRAFT,  target: diamond_sword,              name: "Craft a diamond sword" }
+    - { type: CRAFT,  target: golden_apple,               name: "Craft a golden apple" }
+    - { type: CRAFT,  target: anvil,                      name: "Craft an anvil" }
+    - { type: CRAFT,  target: enchanting_table,           name: "Craft an enchanting table" }
+    - { type: CRAFT,  target: jukebox,                    name: "Craft a jukebox" }
+    - { type: EAT,    target: golden_apple,               name: "Eat a golden apple" }
+    - { type: KILL,   target: hostile,       amount: 12,  name: "Kill 12 hostile mobs" }
+    - { type: BREAK,  target: "*diamond_ore", amount: 1,  name: "Mine diamond ore" }
+    - { type: ENTER_NETHER,                               name: "Enter the Nether" }
+    - { type: REACH_Y_BELOW, y: -50,                      name: "Get below Y=-50" }
+    - { type: REACH_Y_ABOVE, y: 220,                      name: "Get above Y=220" }
+    - { type: REACH_Y_ABOVE, y: 319,                      name: "Reach the build limit" }
+    # Fall from 20+ blocks and land in water you place on the way down
+    - { type: MLG,                           amount: 20,  name: "MLG water bucket from 20 blocks" }
 
+  # Background challenges - big goals, but all doable within the 30 minutes.
   legendary:
-    - { type: OBTAIN, target: blaze_rod,     amount: 3,  name: "Get 3 blaze rods" }
-    - { type: OBTAIN, target: ghast_tear,    amount: 1,  name: "Get a ghast tear" }
-    - { type: OBTAIN, target: netherite_scrap, amount: 1, name: "Get netherite scrap" }
-    - { type: CRAFT,  target: ender_eye,                 name: "Craft an eye of ender" }
-    - { type: CRAFT,  target: brewing_stand,             name: "Craft a brewing stand" }
-    - { type: CRAFT,  target: diamond_chestplate,        name: "Craft a diamond chestplate" }
-    - { type: KILL,   target: ghast,         amount: 1,  name: "Kill a ghast" }
-    - { type: KILL,   target: wither_skeleton, amount: 1, name: "Kill a wither skeleton" }
-    - { type: KILL,   target: guardian,      amount: 1,  name: "Kill a guardian" }
-    - { type: KILL,   target: breeze,        amount: 1,  name: "Kill a breeze" }
-    - { type: BREAK,  target: ancient_debris, amount: 1, name: "Mine ancient debris" }
-    # - { type: ENTER_END, name: "Enter the End" }   # basically impossible in 20 min - uncomment if you're insane
+    - { type: WEAR,    target: "diamond_*",   amount: 4,  name: "Wear full diamond armour" }
+    - { type: ENCHANT, target: any,                       name: "Enchant something" }
+    - { type: OBTAIN,  target: iron_ingot,    amount: 64, name: "Get 64 iron" }
+    - { type: CRAFT,   target: gold_block,                name: "Craft a gold block" }
+    - { type: KILL,    target: hostile,       amount: 30, name: "Kill 30 hostile mobs" }
+    - { type: OBTAIN,  target: quartz,        amount: 16, name: "Get 16 Nether quartz" }
+    - { type: OBTAIN,  target: blaze_rod,     amount: 1,  name: "Get a blaze rod" }
+    - { type: OBTAIN,  target: ancient_debris, amount: 1, name: "Mine ancient debris" }
+    - { type: OBTAIN,  target: "music_disc_*", amount: 1, name: "Get a music disc" }
+    - { type: OBTAIN,  target: trident,       amount: 1,  name: "Get a trident" }
+    - { type: OBTAIN,  target: heart_of_the_sea, amount: 1, name: "Get a heart of the sea" }
+    # The fun ones
+    - { type: ANVIL_KILL,                                 name: "Anvil-kill a mob" }
+    - { type: SIPS,                           amount: 60, name: "First to 60 sips" }
+    - { type: TRADE,                          amount: 5,  name: "Trade 5 times" }
+    - { type: LOOT_CHEST, target: buried_treasure,      name: "Find buried treasure" }
+    - { type: RETURN_TO_SENDER,                         name: "Reflect-kill a ghast" }
+    - { type: UNIQUE,  target: "*_wool",      amount: 12, name: "12 colours of wool" }
+    # Mine at least one of each Overworld ore. Normal or deepslate both count, and it ticks off as you mine it.
+    - { type: MINE_SET, name: "Mine every Overworld ore",
+        target: "*coal_ore, *copper_ore, *iron_ore, gold_ore/deepslate_gold_ore, *diamond_ore, *lapis_ore, *redstone_ore, *emerald_ore" }
+    - { type: BREAK,   target: "*spawner",    amount: 1,  name: "Break a mob spawner" }   # trial spawners count too
+    - { type: REACH_Y_BELOW, y: -58,                      name: "Reach bedrock" }
+
+  # ??? - the weird ones. Location/status tasks (stand on, ride, wear, fire, health)
+  # only count if you WEREN'T already doing it when the task was spun.
+  mystery:
+    - { type: HITMAN,                                    name: "Hitman" }
+    - { type: ARENA,                                     name: "Arena: brawl to the death" }
+    # Several common/uncommon tasks at once (amount = how many), each its own race
+    - { type: TURBO,        amount: 3,                   name: "Turbo round" }
+    # Looks boring on purpose: a simple common task, but the LAST one to do it gets a debuff
+    - { type: REGULAR,                                   name: "A Regular Task" }
+    # Boss fight: everyone gets their own armoured zombie with enchanted gear (amount = its HP;
+    # a player has 20). It glows in your colour and carries your name. First to kill THEIRS wins.
+    - { type: BOSS,         target: zombie,     amount: 50,  name: "Boss fight: kill YOUR armoured zombie" }
+    # Chat questions
+    # Rule cards: stay in force for <amount> minutes. Break one and you drink.
+    - { type: RULE, target: no_jumping,   amount: 5,  name: "Rule card: No jumping" }
+    - { type: RULE, target: no_sprinting, amount: 5,  name: "Rule card: No running" }
+    - { type: RULE, target: no_crafting,  amount: 5,  name: "Rule card: No crafting" }
+    - { type: RULE, target: no_eating,    amount: 8,  name: "Rule card: No snacks" }
+    - { type: RULE, target: no_sneaking,  amount: 10, name: "Rule card: No crouching" }
+    - { type: RULE, target: pacifist,     amount: 8,  name: "Rule card: Pacifist" }
+    - { type: RULE, target: touch_grass,  amount: 5,  name: "Rule card: The grass is lava" }
+    # Modifiers: change the game for a while.
+    - { type: MODIFIER, target: double,  amount: 3,  name: "Double trouble" }
+    - { type: MODIFIER, target: zoomies, amount: 3,  name: "Zoomies" }
+    - { type: MODIFIER, target: moon,    amount: 3,  name: "Moon gravity" }
+    - { type: MODIFIER, target: swap,                name: "Body swap" }
+    - { type: MODIFIER, target: buddies, amount: 10, name: "Drinking buddies" }
+    - { type: MODIFIER, target: double_time, amount: 2, name: "Double time" }
+    # For 10 minutes, every task you complete gives you a free random item
+    - { type: MODIFIER, target: gift,    amount: 10, name: "Gift time" }
+    # No warning: everyone's held item goes to someone else
+    - { type: MODIFIER, target: swap_held,           name: "Hot swap" }
