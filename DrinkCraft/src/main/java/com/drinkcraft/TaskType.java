@@ -40,6 +40,7 @@ public enum TaskType {
     DRY_SPELL(false),    // take no drinks for <amount> minutes
     LOW_HEALTH(false),   // stay alive on 3 hearts or less for <amount> minutes
     BOSS(true),          // a buffed <target> mob with <amount> HP spawns nearby - first to kill it
+    TEAM_TRAVEL(true),   // Teams: travel <amount> blocks as a team, every online member staying close and in one world
 
     // ---- Triggered by events
     CRAFT(false),
@@ -60,7 +61,20 @@ public enum TaskType {
     TYPING(false),       // first to type a phrase exactly
     ENCHANT(false),      // enchant an item at an enchanting table
     RULE(false),         // not a race: a rule card (target = rule id) for <amount> minutes
-    MODIFIER(false);     // not a race: a modifier (target = modifier id), <amount> = rounds or minutes
+    MODIFIER(false),     // not a race: a modifier (target = modifier id), <amount> = rounds or minutes
+    // Story mode (most of these only make sense there)
+    OPEN_PORTAL(false),  // place the eye that completes an End portal (story milestone only)
+    SLAY_DRAGON(false),  // credited kill of the ender dragon (story legendary only)
+    DRAGON_DAMAGE(false),// deal <amount> damage to the dragon (target: any, melee, arrow or bed)
+    DESTROY_CRYSTAL(false), // destroy <amount> end crystals
+    BARTER(false),       // a piglin picks up a gold ingot you threw
+    ANGER(false),        // a <target> mob starts targeting you (e.g. an enderman you looked at)
+    PEARL(false),        // teleport <amount>+ blocks with one ender pearl
+    BED_BOMB(false),     // blow up a bed in the Nether or the End and still be alive 2 seconds later
+    EVAPORATE(false),    // empty a water bucket where water can't exist (the Nether)
+    USE(false),          // use or throw a <target> item (e.g. ender_eye)
+    HANDOFF(false),      // Teams: a teammate picks up a <target> item you threw
+    AVENGER(false);      // Teams: kill the mob that killed your teammate within 60 seconds
 
     private final boolean polled;
 
@@ -81,8 +95,13 @@ public enum TaskType {
     public boolean needsTarget() {
         return switch (this) {
             case OBTAIN, CRAFT, KILL, EAT, BREAK, PLACE, STAND_ON, RIDE, WEAR, BOSS, RULE, MODIFIER,
-                 STRUCTURE, LOOT_CHEST, COLLECT_SET, MINE_SET -> true;
+                 STRUCTURE, LOOT_CHEST, COLLECT_SET, MINE_SET, ANGER, USE, HANDOFF -> true;
             default -> false;
         };
+    }
+
+    /** Only makes sense in Teams: implicitly "team: true" (needs 2+ online players on every team). */
+    public boolean isTeamOnly() {
+        return this == HANDOFF || this == AVENGER || this == TEAM_TRAVEL;
     }
 }

@@ -348,13 +348,10 @@ public final class HitmanMode {
                         NamedTextColor.WHITE, TextDecoration.BOLD));
                 // The chase: sprint TOWARDS your target and you get faster - the further away, the faster.
                 // Once you're close it drops off so the fight itself is fair. Running away gives nothing.
-                int level = speedLevel(dist);
-                boolean chasing = speedBoost && hunter.isSprinting() && Math.abs(yawDiff(hl, tl)) <= 35;
-                if (chasing && level > 0) {
-                    hunter.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 30, level - 1, false, false, false));
+                int level = speedBoost ? speedLevel(dist, fightRange, speed2Distance, speed3Distance) : 0;
+                if (chaseSpeed(hunter, hl, tl, level, 35)) {
                     bar = bar.append(Component.text("  » SPEED " + "I".repeat(level), NamedTextColor.AQUA, TextDecoration.BOLD));
                 } else {
-                    dropChaseSpeed(hunter);
                     if (speedBoost && dist <= fightRange) {
                         bar = bar.append(Component.text("  ⚔ FIGHT", NamedTextColor.GOLD, TextDecoration.BOLD));
                     }
@@ -376,15 +373,29 @@ public final class HitmanMode {
     }
 
     /** Chase speed for this distance: 0 inside fight range, then I / II / III the further away. */
-    private int speedLevel(double dist) {
+    static int speedLevel(double dist, int fightRange, int speed2Distance, int speed3Distance) {
         if (dist <= fightRange) return 0;
         if (dist > speed3Distance) return 3;
         if (dist > speed2Distance) return 2;
         return 1;
     }
 
+    /**
+     * The chase boost (also used by story mode's catch-up speed): sprinting at {@code to}, within
+     * {@code maxYaw} degrees, gives a short hidden Speed {@code level} that is topped up every half-second;
+     * anything else drops it straight away. Returns whether the boost is on.
+     */
+    static boolean chaseSpeed(Player p, Location from, Location to, int level, double maxYaw) {
+        if (level > 0 && p.isSprinting() && Math.abs(yawDiff(from, to)) <= maxYaw) {
+            p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 30, level - 1, false, false, false));
+            return true;
+        }
+        dropChaseSpeed(p);
+        return false;
+    }
+
     /** Take away the chase boost straight away (leaves longer speed effects, like Zoomies, alone). */
-    private static void dropChaseSpeed(Player p) {
+    static void dropChaseSpeed(Player p) {
         PotionEffect e = p.getPotionEffect(PotionEffectType.SPEED);
         if (e != null && e.getDuration() <= 30 && !e.hasParticles()) p.removePotionEffect(PotionEffectType.SPEED);
     }

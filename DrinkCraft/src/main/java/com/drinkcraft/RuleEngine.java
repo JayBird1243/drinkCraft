@@ -33,6 +33,7 @@ public final class RuleEngine {
         RULES.put("no_sneaking", new String[]{"No crouching", "Crouching costs a sip"});
         RULES.put("pacifist", new String[]{"Pacifist", "Killing any mob costs a sip"});
         RULES.put("touch_grass", new String[]{"The grass is lava", "Standing on a grass block costs a sip"});
+        RULES.put("no_eye_contact", new String[]{"No eye contact", "Making an enderman angry costs a sip"});
     }
 
     public interface Host {
@@ -70,6 +71,11 @@ public final class RuleEngine {
 
     public boolean active() {
         return ruleId != null;
+    }
+
+    /** The id of the rule in force, or null. */
+    public String ruleId() {
+        return ruleId;
     }
 
     /** The game was paused for this long: push the rule's clock back so no time is lost. */

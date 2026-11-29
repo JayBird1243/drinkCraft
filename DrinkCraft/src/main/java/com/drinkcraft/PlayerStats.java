@@ -11,6 +11,7 @@ public final class PlayerStats {
     public int hitmanWins;
     public int bossWins;
     public int craftWins;
+    public int dragonKills;   // story mode: credited with killing the ender dragon
     public long fastestWinMs = Long.MAX_VALUE;
     public int bestStreak;
 

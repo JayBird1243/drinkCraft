@@ -18,7 +18,7 @@ import java.util.Locale;
 public final class DrinkCraft extends JavaPlugin implements TabCompleter {
 
     private static final List<String> SUBCOMMANDS =
-            List.of("start", "join", "end", "pause", "resume", "lobby", "spin", "skip", "hitman", "legendary", "team", "stop", "auto", "scores", "odds", "tasks", "reset", "reload");
+            List.of("start", "mode", "story", "join", "end", "pause", "resume", "lobby", "spin", "skip", "hitman", "legendary", "team", "stop", "auto", "scores", "odds", "tasks", "reset", "reload");
 
     private GameManager game;
 
@@ -69,6 +69,7 @@ public final class DrinkCraft extends JavaPlugin implements TabCompleter {
                                     .clickEvent(ClickEvent.runCommand("/drink start teams"))
                                     .hoverEvent(HoverEvent.showText(Component.text("Pick how many teams, then random or choose your own. When someone wins, every other team drinks.")))));
                     sender.sendMessage(Component.text("  Click one, or type /drink start ffa  or  /drink start teams", NamedTextColor.GRAY));
+                    sender.sendMessage(modeRow());
                     return true;
                 }
                 String mode = args[1].toLowerCase(Locale.ROOT);
@@ -151,6 +152,46 @@ public final class DrinkCraft extends JavaPlugin implements TabCompleter {
                 }
                 String err = game.setTeam(target, args[2]);
                 if (err != null) sender.sendMessage(Component.text(err, NamedTextColor.RED));
+            }
+            case "mode" -> {
+                if (args.length >= 2) {
+                    String m = args[1].toLowerCase(Locale.ROOT);
+                    if (!m.equals("story") && !m.equals("classic")) {
+                        sender.sendMessage(Component.text("Usage: /drink mode <classic|story>", NamedTextColor.RED));
+                        return true;
+                    }
+                    String err = game.setStoryNext(m.equals("story"));
+                    if (err != null) {
+                        sender.sendMessage(Component.text(err, NamedTextColor.RED));
+                        return true;
+                    }
+                    Bukkit.broadcast(Component.text("[DrinkCraft] ", NamedTextColor.DARK_AQUA)
+                            .append(Component.text("The next game is " + (game.storyNext()
+                                    ? "STORY mode: Overworld, Nether, stronghold, End - the dragon ends the game."
+                                    : "CLASSIC mode."), NamedTextColor.GOLD)));
+                }
+                sender.sendMessage(modeRow());
+            }
+            case "story" -> {
+                String arg = args.length >= 2 ? args[1].toLowerCase(Locale.ROOT) : "";
+                if (arg.equals("next") || arg.equals("phase")) {
+                    if (!sender.isOp()) {
+                        sender.sendMessage(Component.text("Only operators can move the story along.", NamedTextColor.RED));
+                        return true;
+                    }
+                    String result;
+                    if (arg.equals("next")) {
+                        result = game.story().next();
+                    } else if (args.length < 3) {
+                        result = "!Usage: /drink story phase <overworld|nether|hunt|gathering|fight>";
+                    } else {
+                        result = game.story().setPhase(args[2]);
+                    }
+                    boolean bad = result.startsWith("!");
+                    sender.sendMessage(Component.text(bad ? result.substring(1) : result, bad ? NamedTextColor.RED : NamedTextColor.GREEN));
+                } else {
+                    game.story().sendStatus(sender);
+                }
             }
             case "end" -> game.endGame();
             case "pause", "resume" -> {
@@ -278,6 +319,8 @@ public final class DrinkCraft extends JavaPlugin implements TabCompleter {
                 sender.sendMessage(Component.text("DrinkCraft commands:", NamedTextColor.GOLD));
                 sender.sendMessage(Component.text(" /drink start [ffa|teams] - start the night (intro + auto-roll after each task)", NamedTextColor.YELLOW));
                 sender.sendMessage(Component.text(" /drink start teams <2-8> <random|pick> - teams game; pick lets everyone choose", NamedTextColor.YELLOW));
+                sender.sendMessage(Component.text(" /drink mode [classic|story] - the next game's mode (story: all the way to the dragon)", NamedTextColor.YELLOW));
+                sender.sendMessage(Component.text(" /drink story - where the story is (ops: next | phase <chapter> to move it along)", NamedTextColor.YELLOW));
                 sender.sendMessage(Component.text(" /drink join <team> - pick your team while teams are being chosen", NamedTextColor.YELLOW));
                 sender.sendMessage(Component.text(" /drink end - end the night: awards and final scores", NamedTextColor.YELLOW));
                 sender.sendMessage(Component.text(" /drink team <player> <team> - move someone to another team", NamedTextColor.YELLOW));
@@ -342,7 +385,31 @@ public final class DrinkCraft extends JavaPlugin implements TabCompleter {
         if (args.length == 2 && args[0].equalsIgnoreCase("auto")) {
             return List.of("off", "5", "10", "15");
         }
+        if (args.length == 2 && args[0].equalsIgnoreCase("mode")) {
+            return List.of("classic", "story");
+        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("story")) {
+            return sender.isOp() ? List.of("next", "phase") : List.of();
+        }
+        if (args.length == 3 && args[0].equalsIgnoreCase("story") && args[1].equalsIgnoreCase("phase")) {
+            List<String> out = new java.util.ArrayList<>();
+            for (StoryMode.Chapter c : StoryMode.Chapter.values()) out.add(c.key());
+            return out;
+        }
         return List.of();
+    }
+
+    /** "Mode: [ CLASSIC ] [ STORY ]" - the current pick highlighted, both clickable. */
+    private Component modeRow() {
+        boolean story = game.storyNext();
+        return Component.text("  Mode: ", NamedTextColor.GOLD)
+                .append(Component.text("[ CLASSIC ]", story ? NamedTextColor.DARK_GRAY : NamedTextColor.GREEN, TextDecoration.BOLD)
+                        .clickEvent(ClickEvent.runCommand("/drink mode classic"))
+                        .hoverEvent(HoverEvent.showText(Component.text("Normal DrinkCraft: the game ends on time or legendaries"))))
+                .append(Component.text("  "))
+                .append(Component.text("[ STORY ]", story ? NamedTextColor.LIGHT_PURPLE : NamedTextColor.DARK_GRAY, TextDecoration.BOLD)
+                        .clickEvent(ClickEvent.runCommand("/drink mode story"))
+                        .hoverEvent(HoverEvent.showText(Component.text("Overworld, Nether, stronghold, End: the rounds keep rolling and killing the dragon ends the game"))));
     }
 
     /**

@@ -97,6 +97,11 @@ public final class GameManager {
     private final HitmanMode hitman;
     private final BossMode boss = new BossMode();
     private final ArenaMode arena = new ArenaMode();
+    private final StoryMode story = new StoryMode(this);
+    private boolean storyNext;             // /drink mode: the NEXT game is a story game
+    private boolean storyActive;           // this game is a story game (latched at /drink start)
+    private int gamesStarted;              // counts /drink start games (so a delayed end can't hit the next game)
+    private boolean teamsFriendlyFire;     // config teams.friendly-fire
     private LuckyBlocks luckyBlocks;
 
     public LuckyBlocks luckyBlocks() {
@@ -147,10 +152,12 @@ public final class GameManager {
     /** One running legendary challenge with its own boss bar. */
     private static final class ActiveLegendary {
         final Challenge challenge;
+        final StoryMode.Kind kind;     // a normal side legendary, or a story legendary / milestone
         long startedAt = System.currentTimeMillis();
         final BossBar bar = BossBar.bossBar(Component.empty(), 1f, BossBar.Color.YELLOW, BossBar.Overlay.PROGRESS);
-        ActiveLegendary(Challenge challenge) { this.challenge = challenge; }
+        ActiveLegendary(Challenge challenge, StoryMode.Kind kind) { this.challenge = challenge; this.kind = kind; }
         Task task() { return challenge.task(); }
+        boolean side() { return kind == StoryMode.Kind.SIDE; }
     }
     private final List<ActiveLegendary> legendaries = new ArrayList<>();
     private boolean sessionStarted;        // legendaries only start cycling after the first spin of the night
@@ -174,6 +181,8 @@ public final class GameManager {
     private int compassOffDistance = 25;   // compasses stop tracking within this many blocks
     private final Set<Task> earlyTasks = new java.util.HashSet<>();
     private final Map<Task, List<String>> taskBiomes = new HashMap<>(); // tasks that only roll in certain biomes
+    private final Set<Task> storyEarly = new java.util.HashSet<>();      // the same two keys on story tasks
+    private final Map<Task, List<String>> storyBiomes = new HashMap<>();
     private String startBiome;             // biome the game started in, e.g. "desert" (null = no game)
     private boolean lockUntilGo;
     private boolean lobbyEnabled;          // config: hold everyone in adventure mode until a game starts
@@ -362,9 +371,80 @@ public final class GameManager {
         StringBuilder sb = new StringBuilder("Loaded tasks:");
         for (Tier t : Tier.values()) sb.append(' ').append(t.display()).append('=').append(pool.get(t).size());
         log.info(sb.toString());
+        teamsFriendlyFire = cfg.getBoolean("teams.friendly-fire", false);
+        teams.setFriendlyFire(teamsFriendlyFire);
+        if (scoreboard != null && teams.enabled()) teams.applyTo(scoreboard, Bukkit.getOnlinePlayers()); // a reload mid-game
+        loadStory(cfg);
 
         configAutoSeconds = Math.max(1, cfg.getInt("auto-spin-seconds", 3));
         startBackgroundTicker();
+    }
+
+    /**
+     * story: settings and story.tasks.<chapter>.<tier> pools. Only the pools are rebuilt here, so a
+     * /drink reload mid-game keeps the chapter and the beats (the StoryMode holds those).
+     */
+    private void loadStory(FileConfiguration cfg) {
+        story.configure(cfg);
+        storyEarly.clear();
+        storyBiomes.clear();
+        Map<StoryMode.Chapter, Map<Tier, List<Task>>> chapterTasks = new EnumMap<>(StoryMode.Chapter.class);
+        Map<StoryMode.Chapter, Map<Task, StoryMode.Gate>> chapterGates = new EnumMap<>(StoryMode.Chapter.class);
+        int total = 0;
+        for (StoryMode.Chapter c : StoryMode.Chapter.values()) {
+            Map<Tier, List<Task>> byTier = new EnumMap<>(Tier.class);
+            Map<Task, StoryMode.Gate> gates = new HashMap<>();
+            chapterTasks.put(c, byTier);
+            chapterGates.put(c, gates);
+            ConfigurationSection sec = cfg.getConfigurationSection("story.tasks." + c.key());
+            if (sec == null) continue;
+            for (String key : sec.getKeys(false)) {
+                Tier tier;
+                try {
+                    tier = Tier.parse(key);
+                } catch (IllegalArgumentException e) {
+                    log.warning("Unknown tier '" + key + "' under story.tasks." + c.key());
+                    continue;
+                }
+                List<Task> list = byTier.computeIfAbsent(tier, t -> new ArrayList<>());
+                int i = 0;
+                for (Map<?, ?> m : sec.getMapList(key)) {
+                    i++;
+                    try {
+                        Task t = parseTask(tier, m);
+                        if (tier == Tier.LEGENDARY && legendaryBackground && !backgroundSafe(t.type())) {
+                            throw new IllegalArgumentException(t.type() + " can't run as a background legendary");
+                        }
+                        String needs = m.get("needs") == null ? null : m.get("needs").toString().trim().toLowerCase(Locale.ROOT);
+                        if (needs != null && !needs.equals("fortress") && !needs.equals("stronghold")) {
+                            throw new IllegalArgumentException("needs must be fortress or stronghold, not '" + needs + "'");
+                        }
+                        String team = m.get("team") == null ? null : m.get("team").toString().trim().toLowerCase(Locale.ROOT);
+                        if (team != null && !team.equals("true") && !team.equals("all")) {
+                            if (!team.equals("false")) throw new IllegalArgumentException("team must be true or all, not '" + team + "'");
+                            team = null;
+                        }
+                        if (team == null && t.type().isTeamOnly()) team = "true";
+                        list.add(t);
+                        total++;
+                        if (needs != null || team != null) gates.putIfAbsent(t, new StoryMode.Gate(needs, team));
+                        // (kept apart from the classic side maps, so story entries never change a classic game)
+                        if ("true".equalsIgnoreCase(String.valueOf(m.get("early")))) storyEarly.add(t);
+                        Object biome = m.get("biome");
+                        if (biome != null && !storyBiomes.containsKey(t)) {
+                            List<String> words = new ArrayList<>();
+                            if (biome instanceof List<?> l) for (Object o : l) words.add(String.valueOf(o).toLowerCase(Locale.ROOT));
+                            else words.add(biome.toString().toLowerCase(Locale.ROOT));
+                            storyBiomes.put(t, words);
+                        }
+                    } catch (Exception e) {
+                        log.warning("Skipping story." + c.key() + " " + key + " task #" + i + ": " + e.getMessage());
+                    }
+                }
+            }
+        }
+        story.setPools(pool, chapterTasks, chapterGates);
+        log.info("Loaded story tasks: " + total);
     }
 
     private void loadChatBanks(FileConfiguration cfg) {
@@ -418,7 +498,8 @@ public final class GameManager {
     /** Round-only modes that don't make sense running in the background. */
     private static boolean backgroundSafe(TaskType type) {
         return switch (type) {
-            case HITMAN, ARENA, TURBO, REGULAR, COINFLIP, JUMPSCARE, GIFT, MATH, TRIVIA, UNSCRAMBLE, TYPING, DIE, BOSS, RULE, MODIFIER -> false;
+            case HITMAN, ARENA, TURBO, REGULAR, COINFLIP, JUMPSCARE, GIFT, MATH, TRIVIA, UNSCRAMBLE, TYPING, DIE, BOSS, RULE, MODIFIER,
+                 OPEN_PORTAL, SLAY_DRAGON -> false; // (the last two are story beats, never configured tasks)
             default -> true;
         };
     }
@@ -476,7 +557,7 @@ public final class GameManager {
         if (tier != Tier.COMMON && tier != Tier.UNCOMMON && tier != Tier.MYSTERY) return false;
         return switch (type) {
             case OBTAIN, CRAFT, EAT, BREAK, PLACE, SLEEP, REACH_Y_BELOW, REACH_Y_ABOVE, FISH, BREED,
-                 JUMP, SNEAK, STAND_ON, RIDE, WEAR, ON_FIRE, TRAVEL -> true;
+                 JUMP, SNEAK, STAND_ON, RIDE, WEAR, ON_FIRE, TRAVEL, EVAPORATE, BARTER -> true;
             case KILL -> !"player".equals(target);
             default -> false;
         };
@@ -497,12 +578,14 @@ public final class GameManager {
         MODIFIERS.put("swap_held", new String[]{"Hot swap", "Whatever you were holding just went to someone else"});
         MODIFIERS.put("gift", new String[]{"Gift time", "For %d minutes, every task you complete gives you a free random item"});
         MODIFIERS.put("double_time", new String[]{"Double time", "Night falls and the whole world runs at 2x speed for %d minutes"});
+        MODIFIERS.put("shrink", new String[]{"Honey, I shrunk the players", "Everyone is half size for %d minutes"});
     }
 
     private void validateTarget(TaskType type, String target) {
         NamespacedKey key = NamespacedKey.minecraft(target);
         boolean ok = switch (type) {
-            case KILL, TAME, BREED, RIDE, BOSS -> Registry.ENTITY_TYPE.get(key) != null;
+            case KILL, TAME, BREED, RIDE, BOSS, ANGER -> Registry.ENTITY_TYPE.get(key) != null;
+            case DRAGON_DAMAGE -> target.equals("melee") || target.equals("arrow") || target.equals("bed");
             case STRUCTURE -> {
                 boolean found;
                 try {
@@ -512,7 +595,7 @@ public final class GameManager {
                 }
                 yield found;
             }
-            case OBTAIN, CRAFT, EAT, BREAK, PLACE, FISH, STAND_ON, WEAR, ENCHANT -> Material.matchMaterial(target) != null;
+            case OBTAIN, CRAFT, EAT, BREAK, PLACE, FISH, STAND_ON, WEAR, ENCHANT, USE, HANDOFF -> Material.matchMaterial(target) != null;
             default -> true;
         };
         if (!ok) throw new IllegalArgumentException("unknown " + type + " target '" + target + "'");
@@ -588,11 +671,30 @@ public final class GameManager {
             case ENCHANT -> "any".equals(target) ? "Enchant an item" : "Enchant " + what;
             case RULE -> "Rule card: " + RuleEngine.nameOf(target);
             case MODIFIER -> MODIFIERS.containsKey(target) ? MODIFIERS.get(target)[0] : "Modifier";
+            case OPEN_PORTAL -> "Open the End portal";
+            case SLAY_DRAGON -> "Slay the dragon";
+            case DRAGON_DAMAGE -> "Deal " + amount + " damage to the dragon"
+                    + (target == null || target.equals("any") ? "" : " (" + target + ")");
+            case DESTROY_CRYSTAL -> "Destroy " + (amount > 1 ? amount + " end crystals" : "an end crystal");
+            case BARTER -> "Barter with a piglin";
+            case ANGER -> "Get a " + what + " angry at you";
+            case PEARL -> "Throw an ender pearl " + amount + "+ blocks";
+            case BED_BOMB -> "Blow up a bed and live";
+            case EVAPORATE -> "Pour water in the Nether";
+            case USE -> "Use " + what;
+            case HANDOFF -> "Throw " + what + " to a teammate";
+            case AVENGER -> "Avenge a teammate";
+            case TEAM_TRAVEL -> "Travel " + amount + " blocks together";
         };
     }
 
+    /** The pool the next roll uses: the classic pool, or in a story game the current chapter's. */
     public Map<Tier, List<Task>> getPool() {
-        return pool;
+        return activePool();
+    }
+
+    private Map<Tier, List<Task>> activePool() {
+        return storyActive ? story.pool() : pool;
     }
 
     public Tier.Settings settings(Tier t) {
@@ -605,7 +707,7 @@ public final class GameManager {
 
     private int totalTasks() {
         int n = 0;
-        for (List<Task> l : pool.values()) n += l.size();
+        for (List<Task> l : activePool().values()) n += l.size();
         return n;
     }
 
@@ -653,6 +755,7 @@ public final class GameManager {
 
     public void onJoin(Player p) {
         stat(p);
+        setShrunk(p, false); // never still half size from an earlier shrink
         if (scoreboard != null) {
             p.setScoreboard(scoreboard);
             if (teams.enabled()) teams.applyTo(scoreboard, List.of(p));
@@ -682,6 +785,7 @@ public final class GameManager {
     public void onQuit(Player p) {
         restoreHelmet(p); // never log out still wearing the jumpscare pumpkin
         unlock(p); // don't leave anyone stuck in adventure mode
+        setShrunk(p, false); // ...or half size
         p.hideBossBar(bossBar);
         p.hideBossBar(legendBar);
         rules.hide(p);
@@ -724,14 +828,19 @@ public final class GameManager {
     public int weightNow(Tier t) {
         int start = tierSettings.get(t).weight();
         if (!scaling || gameStartedAt == 0) return start;
-        double f = Math.min(1.0, (System.currentTimeMillis() - gameStartedAt) / (scalingMinutes * 60_000.0));
+        double f = Math.min(1.0, (System.currentTimeMillis() - gameStartedAt) / (scalingMinutesNow() * 60_000.0));
         return (int) Math.round(start + (lateWeights.getOrDefault(t, start) - start) * f);
     }
 
     /** How far through the scaling the game is, 0-100 (or -1 when it isn't running). */
     public int scalingPercent() {
         if (!scaling || gameStartedAt == 0) return -1;
-        return (int) Math.min(100, (System.currentTimeMillis() - gameStartedAt) * 100 / (scalingMinutes * 60_000L));
+        return (int) Math.min(100, (System.currentTimeMillis() - gameStartedAt) * 100 / (scalingMinutesNow() * 60_000L));
+    }
+
+    /** A story game is longer, so its odds scale over story.scaling-minutes instead. */
+    private int scalingMinutesNow() {
+        return storyActive ? story.scalingMinutes() : scalingMinutes;
     }
 
     // ------------------------------------------------- held until the first GO
@@ -978,6 +1087,7 @@ public final class GameManager {
         if (nextLegendaryAt != 0) nextLegendaryAt += d;
         if (buddiesUntil != 0) buddiesUntil += d;
         if (giftsUntil != 0) giftsUntil += d;
+        if (shrinkUntil != 0) shrinkUntil += d;
         if (cheersUntil != 0) cheersUntil += d;
         for (ActiveLegendary l : legendaries) l.startedAt += d;
         lastDrinkAt.replaceAll((k, v) -> v + d);
@@ -988,6 +1098,7 @@ public final class GameManager {
         }
         rules.shift(d);
         hitman.shift(d);
+        story.shift(d);
         freezeWorld(false);
         frozen = false;
         unlockPlayers();
@@ -1047,12 +1158,24 @@ public final class GameManager {
 
     private boolean rollable(Tier t) {
         if (t == Tier.LEGENDARY && legendaryBackground) return false;
-        return !pool.get(t).isEmpty();
+        return !activePool().get(t).isEmpty();
     }
 
     private boolean legendaryDue() {
-        return legendaryBackground && legendaryAutoStart && legendaries.size() < legendaryMaxActive
-                && !availableLegendaries().isEmpty() && System.currentTimeMillis() >= nextLegendaryAt;
+        return legendaryBackground && legendaryAutoStart && sideCount() < sideCap()
+                && System.currentTimeMillis() >= nextLegendaryAt && !availableLegendaries().isEmpty();
+    }
+
+    /** Side (normal) legendaries running. Story legendaries and milestones never count towards the cap. */
+    private int sideCount() {
+        int n = 0;
+        for (ActiveLegendary l : legendaries) if (l.side()) n++;
+        return n;
+    }
+
+    /** How many side legendaries may run at once. */
+    private int sideCap() {
+        return storyActive ? story.sideMax() : legendaryMaxActive;
     }
 
     /**
@@ -1081,8 +1204,8 @@ public final class GameManager {
     public Task findByName(Tier tier, String name) {
         String want = slug(name);
         if (want.isEmpty()) return null;
-        for (Task t : pool.get(tier)) if (taskSlug(t).equals(want)) return t;
-        for (Task t : pool.get(tier)) if (taskSlug(t).startsWith(want)) return t;
+        for (Task t : activePool().get(tier)) if (taskSlug(t).equals(want)) return t;
+        for (Task t : activePool().get(tier)) if (taskSlug(t).startsWith(want)) return t;
         return null;
     }
 
@@ -1103,16 +1226,32 @@ public final class GameManager {
         if (players == 0) return "Nobody to play (spectators don't count).";
 
         boolean legendaryOnly = forced == Tier.LEGENDARY && legendaryBackground && !forceHitman;
-        if (legendaryOnly && legendaries.size() >= legendaryMaxActive) {
-            return "Already at the max of " + legendaryMaxActive + " legendaries. /drink legendary skip replaces the oldest.";
+        if (legendaryOnly && sideCount() >= sideCap()) {
+            return "Already at the max of " + sideCap() + " legendaries. /drink legendary skip replaces the oldest.";
         }
 
         List<Effects.Step> steps = new ArrayList<>();
         sessionStarted = true;
         final boolean opening = openingPending && forced == null && !forceHitman;
+        if (storyActive && !opening && !firstLegendShown) {
+            // The opening was cancelled (or skipped): no classic first-legendary reveal or vote, the
+            // story starts with this round instead and the fortress is revealed at the next idle moment
+            firstLegendShown = true;
+            nextLegendaryAt = System.currentTimeMillis() + legendaryIntervalMs;
+        }
 
         // ---- 1. Background legendary intro (first spin of the night)
-        if (legendaryOnly || (legendaryDue() && !forceHitman)) {
+        if (storyActive && opening && !firstLegendShown) {
+            // Story mode: the opening reveals the first story legendary instead of a voted one
+            final Task fortress = StoryMode.FORTRESS;
+            Effects.addFirstLegendReveal(steps, List.of(fortress), tierSettings.get(Tier.LEGENDARY));
+            steps.add(new Effects.Step(4, () -> {
+                firstLegendShown = true;
+                startLegendary(fortress, false, StoryMode.Kind.STORY);
+                nextLegendaryAt = System.currentTimeMillis() + legendaryIntervalMs; // side legendaries come later
+            }));
+            steps.add(new Effects.Step(Effects.paced(113), () -> {}));
+        } else if (legendaryOnly || (legendaryDue() && !forceHitman)) {
             List<Task> legs = availableLegendaries();
             if (legs.isEmpty()) {
                 if (legendaryOnly) return "There are no legendary challenges in the config.";
@@ -1124,7 +1263,7 @@ public final class GameManager {
                 if (!firstLegendShown && !legendaryOnly) {
                     List<Task> rest = new ArrayList<>(legs);
                     rest.remove(legTask);
-                    while (legSet.size() < Math.min(legendaryStartCount, legendaryMaxActive - legendaries.size()) && !rest.isEmpty()) {
+                    while (legSet.size() < Math.min(legendaryStartCount, sideCap() - sideCount()) && !rest.isEmpty()) {
                         Task more = pickTask(Tier.LEGENDARY, rest);
                         rest.remove(more);
                         legSet.add(more);
@@ -1179,24 +1318,24 @@ public final class GameManager {
             chosen = findTask(TaskType.HITMAN);
             if (chosen == null) chosen = new Task(Tier.MYSTERY, TaskType.HITMAN, null, 1, "Hitman", 0, null);
             tier = chosen.tier();
-            tierTasks = pool.get(tier).isEmpty() ? List.of(chosen) : pool.get(tier);
+            tierTasks = activePool().get(tier).isEmpty() ? List.of(chosen) : activePool().get(tier);
         } else if (named != null) {
             tier = forced;
-            tierTasks = pool.get(tier);
+            tierTasks = activePool().get(tier);
             chosen = named;
         } else {
             // The first few rolls of a game stick to surface-level tasks anyone can do with nothing
-            final boolean easy = forced == null && gameStartedAt != 0 && rollsThisGame < easyRounds && !earlyTasks.isEmpty();
+            final boolean easy = forced == null && gameStartedAt != 0 && rollsThisGame < easyRounds && hasEarly();
             tier = forced != null ? forced : easy ? Tier.COMMON : rollTier();
             // Guarantee a ??? at least every N random rolls
             if (forced == null && !easy && mysteryEvery > 0 && rollsSinceMystery >= mysteryEvery - 1
                     && rollable(Tier.MYSTERY)) tier = Tier.MYSTERY;
             if (tier == null) return "Every tier with tasks has weight 0 - check config.yml.";
-            tierTasks = pool.get(tier);
+            tierTasks = activePool().get(tier);
             List<Task> playable = new ArrayList<>();
             for (Task t : tierTasks) {
                 if (!playableNow(t, players)) continue;
-                if (easy && !earlyTasks.contains(t)) continue;
+                if (easy && !isEarly(t)) continue;
                 // The opening roll is always a real race, so it can end on GO
                 if (opening && (t.type() == TaskType.RULE || t.type() == TaskType.MODIFIER
                         || t.type() == TaskType.ARENA || t.type() == TaskType.TURBO
@@ -1208,14 +1347,26 @@ public final class GameManager {
                 // e.g. forced a tier where nothing fits right now: fall back to anything playable
                 if (forced != null) return "There are no playable " + tier.display() + " tasks right now.";
                 tier = Tier.COMMON;
-                tierTasks = pool.get(tier);
+                tierTasks = activePool().get(tier);
                 for (Task t : tierTasks) if (playableNow(t, players)) playable.add(t);
+                if (playable.isEmpty() && storyActive) {
+                    // A chapter's commons can all be locked (needs, team): use any playable tier instead
+                    for (Tier other : new Tier[]{Tier.UNCOMMON, Tier.RARE, Tier.EPIC, Tier.MYSTERY, Tier.LEGENDARY}) {
+                        if (!rollable(other)) continue;
+                        for (Task t : activePool().get(other)) if (playableNow(t, players)) playable.add(t);
+                        if (!playable.isEmpty()) {
+                            tier = other;
+                            tierTasks = activePool().get(other);
+                            break;
+                        }
+                    }
+                }
                 if (playable.isEmpty()) return "There are no playable tasks right now.";
             }
             if (easy) {
                 // Lean towards the tasks made for the biome everyone started in
                 List<Task> local = new ArrayList<>();
-                for (Task t : playable) if (taskBiomes.containsKey(t)) local.add(t);
+                for (Task t : playable) if (biomesOf(t) != null) local.add(t);
                 if (!local.isEmpty() && random.nextBoolean()) playable = local;
             }
             chosen = pickTask(tier, playable);
@@ -1224,14 +1375,14 @@ public final class GameManager {
         if (chosen.type() == TaskType.JUMPSCARE) {
             List<Task> covers = new ArrayList<>();
             for (Tier fake : new Tier[]{Tier.COMMON, Tier.UNCOMMON}) {
-                for (Task t : pool.get(fake)) {
-                    if (backgroundSafe(t.type()) && !taskBiomes.containsKey(t) && playableNow(t, players)) covers.add(t);
+                for (Task t : activePool().get(fake)) {
+                    if (backgroundSafe(t.type()) && biomesOf(t) == null && playableNow(t, players)) covers.add(t);
                 }
             }
             if (!covers.isEmpty()) {
                 Task cover = covers.get(random.nextInt(covers.size()));
                 tier = cover.tier();
-                tierTasks = pool.get(tier);
+                tierTasks = activePool().get(tier);
                 chosen = new Task(tier, TaskType.JUMPSCARE, null, 1, cover.name(), 0, null);
             }
         }
@@ -1262,6 +1413,7 @@ public final class GameManager {
                 releaseEveryone();
                 Effects.goFinale();
                 revealAndStart(task, lastOne);
+                if (storyActive) story.onGo(); // chapter 1 and the first milestone
             }));
         } else {
             steps.add(new Effects.Step(4, () -> revealAndStart(task, lastOne)));
@@ -1278,17 +1430,38 @@ public final class GameManager {
 
     /** Biome-specific tasks only roll when the game started in a matching biome. */
     private boolean biomeFits(Task t) {
-        List<String> words = taskBiomes.get(t);
+        List<String> words = biomesOf(t);
         if (words == null) return true;
         if (startBiome == null) return false;
         for (String w : words) if (startBiome.contains(w)) return true;
         return false;
     }
 
+    /** The biome words on a task (story tasks keep theirs apart), or null for anywhere. */
+    private List<String> biomesOf(Task t) {
+        List<String> words = taskBiomes.get(t);
+        if (words == null && storyActive) words = storyBiomes.get(t);
+        return words;
+    }
+
+    private boolean isEarly(Task t) {
+        return earlyTasks.contains(t) || (storyActive && storyEarly.contains(t));
+    }
+
+    private boolean hasEarly() {
+        return !earlyTasks.isEmpty() || (storyActive && !storyEarly.isEmpty());
+    }
+
     /** Can this task be rolled right now (player count, time of day, a rule already running)? */
     private boolean playableNow(Task t, int players) {
         if (players < 2 && (t.type() == TaskType.HITMAN || t.type() == TaskType.ARENA
                 || "player".equals(t.target()))) return false;
+        // Story beats never roll; Teams-only types need 2+ online players on every team
+        if (t.type() == TaskType.OPEN_PORTAL || t.type() == TaskType.SLAY_DRAGON) return false;
+        if (t.type().isTeamOnly() && !teamTasksPlayable()) return false;
+        // Teams: uneven teams can leave someone hunting a teammate - then no Hitman (/drink hitman still forces it)
+        if (t.type() == TaskType.HITMAN && teams.enabled() && teams.ringHasTeammates(teams.interleave(participants()))) return false;
+        if (storyActive && !story.playable(t, participants())) return false;
         if (!biomeFits(t)) return false;
         if (t.type() == TaskType.RULE && rules.active()) return false;
         if (t.type() == TaskType.MODIFIER && ("buddies".equals(t.target()) || "swap".equals(t.target()))
@@ -1310,7 +1483,7 @@ public final class GameManager {
         List<Task> from = fresh.isEmpty() ? options : fresh;
         Task chosen = from.get(random.nextInt(from.size()));
 
-        int tierSize = pool.get(tier).size();
+        int tierSize = activePool().get(tier).size();
         int memory = Math.min(tierSize - 1, (int) Math.floor(tierSize * noRepeatPercent / 100.0));
         history.remove(chosen);
         history.addLast(chosen);
@@ -1319,7 +1492,7 @@ public final class GameManager {
     }
 
     private Task findTask(TaskType type) {
-        for (List<Task> l : pool.values()) {
+        for (List<Task> l : activePool().values()) {
             for (Task t : l) if (t.type() == type) return t;
         }
         return null;
@@ -1338,6 +1511,7 @@ public final class GameManager {
 
     private void revealAndStart(Task rolled, boolean rolledLastOne) {
         if (lobby || !lockedModes.isEmpty()) releaseEveryone(); // a task is rolled: the lobby is over
+        if (storyActive && !story.started()) story.onGo(); // a round without the opening's GO still starts the story
         switch (rolled.type()) {
             case TURBO -> startTurbo(rolled);
             case JUMPSCARE -> startJumpscare(rolled);
@@ -1351,7 +1525,7 @@ public final class GameManager {
                 // Ironically named: a boring common task, but the last one to do it gets a debuff
                 List<Task> simple = new ArrayList<>();
                 int players = participants().size();
-                for (Task t : pool.get(Tier.COMMON)) {
+                for (Task t : activePool().get(Tier.COMMON)) {
                     if (lastOneFits(t.tier(), t.type(), t.target()) && playableNow(t, players)) simple.add(t);
                 }
                 if (simple.isEmpty()) {
@@ -1628,6 +1802,16 @@ public final class GameManager {
             complete(killer);
             return;
         }
+        // Teams: a teammate taking down your boss is a win for the team all the same
+        TeamManager.Side ownerSide = owner == null ? null : teams.sideOf(owner); // (the owner may have logged off)
+        if (killer != null && ownerSide != null && teams.enabled() && isParticipant(killer)
+                && teams.sideOf(killer) == ownerSide) {
+            String ownerName = Bukkit.getOfflinePlayer(owner).getName();
+            broadcast(Component.text("☠ " + killer.getName(), NamedTextColor.DARK_RED, TextDecoration.BOLD)
+                    .append(Component.text(" took down " + (ownerName == null ? "a teammate" : ownerName) + "'s boss - a win for the team!", NamedTextColor.RED)));
+            complete(killer);
+            return;
+        }
         // Someone else's kill, or it died some other way: it doesn't count and the owner gets a new one
         boss.forget(dead);
         Player ownerPlayer = owner == null ? null : Bukkit.getPlayer(owner);
@@ -1792,7 +1976,7 @@ public final class GameManager {
     }
 
     /** Who drinks when this player wins: everyone else, or just the other team. */
-    private List<Player> losersFor(Player winner) {
+    List<Player> losersFor(Player winner) {
         List<Player> out = new ArrayList<>();
         for (Player p : participants()) {
             if (p.equals(winner)) continue;
@@ -1976,6 +2160,10 @@ public final class GameManager {
                 }
             }
             case "gift" -> giftsUntil = System.currentTimeMillis() + n * 60_000L;
+            case "shrink" -> {
+                for (Player p : ps) setShrunk(p, true);
+                shrinkUntil = System.currentTimeMillis() + Math.max(1, n) * 60_000L;
+            }
             case "cheers" -> {
                 cheersBlocks = 0;
                 cheersUntil = System.currentTimeMillis() + 10_000L;
@@ -2029,6 +2217,15 @@ public final class GameManager {
         }
         if (!sessionStarted || !isParticipant(p)) return;
         stat(p).deaths++;
+        if (storyActive && story.inEndFight(p)) {
+            // Dying in the End: you keep your stuff, but it costs story.end-death-sips instead
+            int sips = story.endDeathSips();
+            if (!deathTax || sips <= 0 || deathIsPartOfRound()) return; // (it replaces the death tax, so it's off with it)
+            broadcast(Component.text(p.getName() + " died in the End - death tax!", NamedTextColor.GRAY));
+            giveDrink(p, Tier.COMMON, sips == 1 ? "Take a sip" : "Take " + sips + " sips",
+                    sips, Component.text("End death tax", NamedTextColor.GRAY));
+            return;
+        }
         if (!deathTax || deathTaxSips <= 0 || deathIsPartOfRound()) return;
         broadcast(Component.text(p.getName() + " died - death tax!", NamedTextColor.GRAY));
         giveDrink(p, Tier.COMMON, deathTaxSips == 1 ? "Take a sip" : "Take " + deathTaxSips + " sips",
@@ -2194,6 +2391,28 @@ public final class GameManager {
         for (Player p : participants()) {
             giveDrink(p, Tier.MYSTERY, punishment, sips, Component.text("cheers! " + cheersBlocks + " blocks", NamedTextColor.GRAY));
         }
+    }
+
+    // ---- Shrink: everyone half size for a few minutes
+    private long shrinkUntil;
+
+    /**
+     * Half size (or back to normal). A transient, keyed modifier on SCALE: it's never saved with the
+     * player, and taking it off can't touch anything else that changed their size.
+     */
+    private void setShrunk(Player p, boolean on) {
+        org.bukkit.attribute.AttributeInstance a = p.getAttribute(org.bukkit.attribute.Attribute.SCALE);
+        if (a == null) return;
+        org.bukkit.NamespacedKey key = new org.bukkit.NamespacedKey(plugin, "shrink");
+        a.removeModifier(key);
+        if (on) a.addTransientModifier(new org.bukkit.attribute.AttributeModifier(key, -0.5,
+                org.bukkit.attribute.AttributeModifier.Operation.ADD_SCALAR));
+    }
+
+    /** Shrink is over (or the game is): everyone back to full size. */
+    private void endShrink() {
+        shrinkUntil = 0;
+        for (Player p : Bukkit.getOnlinePlayers()) setShrunk(p, false);
     }
 
     // ---- Double time (2x tick rate)
@@ -2464,7 +2683,7 @@ public final class GameManager {
         List<Player> ps = participants();
         List<Task> options = new ArrayList<>();
         for (Tier t : new Tier[]{Tier.COMMON, Tier.UNCOMMON}) {
-            for (Task x : pool.get(t)) {
+            for (Task x : activePool().get(t)) {
                 if (backgroundSafe(x.type()) && playableNow(x, ps.size())) options.add(x);
             }
         }
@@ -2801,7 +3020,7 @@ public final class GameManager {
         }
     }
 
-    private void giveDrink(Player p, Tier tier, String punishment, int amount, Component reason) {
+    void giveDrink(Player p, Tier tier, String punishment, int amount, Component reason) {
         giveDrink(p, tier, punishment, amount, reason, true);
     }
 
@@ -2850,8 +3069,7 @@ public final class GameManager {
         doResume(false); // stopping a paused round un-pauses it
         if (state == State.IDLE && fxRunning && openingPending) {
             // Stopping during the intro
-            if (fxTask != null) fxTask.cancel();
-            fxRunning = false;
+            stopFx();
             cancelOpening();
             setAutoSpin(0, false);
             broadcast(Component.text("Start cancelled.", NamedTextColor.GRAY));
@@ -2872,13 +3090,14 @@ public final class GameManager {
         backgroundTask = Bukkit.getScheduler().runTaskTimer(plugin, this::backgroundTick, 10L, 10L);
     }
 
-    /** Legendary tasks not already running. */
+    /** Legendary tasks not already running (in a story game: the chapter's side legendaries that can roll now). */
     private List<Task> availableLegendaries() {
         List<Task> out = new ArrayList<>();
-        for (Task t : pool.get(Tier.LEGENDARY)) {
+        int players = storyActive ? participants().size() : 0;
+        for (Task t : activePool().get(Tier.LEGENDARY)) {
             boolean active = false;
             for (ActiveLegendary l : legendaries) if (l.task().equals(t)) active = true;
-            if (!active) out.add(t);
+            if (!active && (!storyActive || playableNow(t, players))) out.add(t);
         }
         return out;
     }
@@ -2888,13 +3107,48 @@ public final class GameManager {
     }
 
     private void startLegendary(Task task, boolean announce) {
-        ActiveLegendary l = new ActiveLegendary(new Challenge(task, participants()));
+        startLegendary(task, announce, StoryMode.Kind.SIDE);
+    }
+
+    private void startLegendary(Task task, boolean announce, StoryMode.Kind kind) {
+        List<Player> ps = participants();
+        ActiveLegendary l = new ActiveLegendary(new Challenge(task, ps), kind);
+        // A story "find it" legendary: whoever is already standing in it wins on the next poll
+        if (kind == StoryMode.Kind.STORY && task.type() == TaskType.STRUCTURE) l.challenge.armAll(ps);
         legendaries.add(l);
-        nextLegendaryAt = System.currentTimeMillis() + legendaryIntervalMs;
+        if (kind == StoryMode.Kind.SIDE) nextLegendaryAt = System.currentTimeMillis() + legendaryIntervalMs;
+        if (kind != StoryMode.Kind.SIDE) story.onRevealed(task);
         updateLegendaryBars();
         Tier.Settings s = tierSettings.get(Tier.LEGENDARY);
         updateLegendaryBars();
         if (!announce) return; // the opening reveal already showed it
+        if (kind == StoryMode.Kind.MILESTONE) {
+            // No animation for a milestone: a chat line, and a short title if nothing else is on screen
+            Tier.Settings e = tierSettings.get(Tier.EPIC);
+            if (state == State.IDLE && !fxRunning) {
+                Effects.title(Component.text("▶ " + task.name(), Tier.EPIC.color(), TextDecoration.BOLD),
+                        Component.text("Milestone - first to do it: everyone else " + e.punishment().toLowerCase(Locale.ROOT),
+                                NamedTextColor.WHITE), 5, 50, 10);
+            }
+            Effects.sound(Sound.BLOCK_NOTE_BLOCK_CHIME, 1.2f);
+            broadcast(Component.text("▶ MILESTONE: ", Tier.EPIC.color(), TextDecoration.BOLD)
+                    .append(Component.text(task.name(), NamedTextColor.WHITE, TextDecoration.BOLD))
+                    .append(Component.text("  - first to do it: everyone else " + e.punishment().toLowerCase(Locale.ROOT) + ".",
+                            NamedTextColor.GRAY)));
+            return;
+        }
+        if (kind == StoryMode.Kind.STORY) {
+            Effects.title(
+                    Component.text("★ " + task.name() + " ★", NamedTextColor.GOLD, TextDecoration.BOLD),
+                    Component.text("Story legendary - first to finish wins. Losers: ", NamedTextColor.WHITE)
+                            .append(Component.text(s.punishment(), NamedTextColor.GOLD, TextDecoration.BOLD)),
+                    5, 80, 15);
+            broadcast(Component.text("★ STORY LEGENDARY: ", NamedTextColor.GOLD, TextDecoration.BOLD)
+                    .append(Component.text(task.name(), NamedTextColor.YELLOW, TextDecoration.BOLD))
+                    .append(Component.text("  - first to finish: everyone else "
+                            + s.punishment().toLowerCase(Locale.ROOT) + ". This one can't be skipped.", NamedTextColor.GRAY)));
+            return;
+        }
         Effects.title(
                 Component.text("★ " + task.name() + " ★", NamedTextColor.GOLD, TextDecoration.BOLD),
                 Component.text("Background challenge - first to finish wins. Losers: ", NamedTextColor.WHITE)
@@ -2959,6 +3213,10 @@ public final class GameManager {
             setDoubleTime(0);
             broadcast(Component.text("Double time is over - back to normal speed.", NamedTextColor.GRAY));
         }
+        if (shrinkUntil != 0 && !paused && System.currentTimeMillis() >= shrinkUntil) {
+            endShrink();
+            broadcast(Component.text("Shrink is over - everyone's back to full size.", NamedTextColor.GRAY));
+        }
         if (pausePending && state != State.SPINNING && !fxRunning) doPause();
         autoRollTick();
         if (paused) {
@@ -2967,11 +3225,19 @@ public final class GameManager {
             for (Player p : Bukkit.getOnlinePlayers()) p.sendActionBar(bar);
             return;
         }
+        List<Player> ps = participants();
+        if (storyActive) {
+            story.tick(ps);
+            // Story legendaries wait until nothing else is going on, then get the full reveal
+            if (story.hasPendingReveal() && state == State.IDLE && !fxRunning && !ps.isEmpty()) {
+                Task next = story.nextReveal();
+                if (next != null) revealStoryLegendary(next);
+            }
+        }
         // Add a new one every interval (never on top of a spin animation)
         if (legendaryDue() && sessionStarted && state != State.SPINNING && !fxRunning && !participants().isEmpty()) {
             revealLegendaryInBackground();
         }
-        List<Player> ps = participants();
         rules.tick(ps);
         compassTick(ps);
         if (buddyA != null && System.currentTimeMillis() >= buddiesUntil) {
@@ -2981,7 +3247,10 @@ public final class GameManager {
         if (streakKey != null && streakCount >= fireStreak) {
             for (Player hot : ps) if (isOnFire(hot)) Effects.particles(hot, Particle.FLAME, 6, 0.3, 0.02);
         }
-        if (legendaries.isEmpty()) return;
+        if (legendaries.isEmpty()) {
+            if (storyActive) updateLegendaryBars(); // the story header stays on the sidebar
+            return;
+        }
         updateLegendaryBars();
         for (ActiveLegendary l : new ArrayList<>(legendaries)) {
             if (!l.task().type().isPolled()) continue;
@@ -3014,7 +3283,32 @@ public final class GameManager {
         // Build the lines. Negative scores keep them below every player (sips are never negative).
         Map<String, Integer> lines = new java.util.LinkedHashMap<>();
         Map<String, Component> text = new HashMap<>();
-        if (!legendaries.isEmpty()) {
+        if (storyActive) {
+            // Story: the chapter, the story legendary, the milestone, then the side legendaries
+            marqueeStep++;
+            String header = story.sidebarHeader();
+            lines.put(header, -1);
+            text.put(header, Component.text(header, NamedTextColor.GOLD, TextDecoration.BOLD));
+            int score = -2;
+            for (StoryMode.Kind kind : new StoryMode.Kind[]{StoryMode.Kind.STORY, StoryMode.Kind.MILESTONE, StoryMode.Kind.SIDE}) {
+                for (ActiveLegendary l : legendaries) {
+                    if (l.kind != kind) continue;
+                    String prefix = kind == StoryMode.Kind.MILESTONE ? " ▶ " : " ";
+                    String entry = prefix + marquee(l.task().name(), 24, marqueeStep);
+                    while (lines.containsKey(entry)) entry = entry + " ";
+                    lines.put(entry, score--);
+                    text.put(entry, Component.text(entry, kind == StoryMode.Kind.STORY ? NamedTextColor.GOLD
+                            : kind == StoryMode.Kind.MILESTONE ? Tier.EPIC.color() : NamedTextColor.YELLOW));
+                }
+            }
+            if (legendaryBackground && legendaryAutoStart && sideCount() < sideCap() && story.started()
+                    && !story.pool().get(Tier.LEGENDARY).isEmpty()) { // (none in a chapter without side legendaries, e.g. the End)
+                long left = Math.max(0, nextLegendaryAt - System.currentTimeMillis());
+                String next = " next ★ in " + formatTime((int) (left / 1000));
+                lines.put(next, score);
+                text.put(next, Component.text(next, NamedTextColor.GRAY));
+            }
+        } else if (!legendaries.isEmpty()) {
             // All of them, one per line. Names too long for the sidebar scroll along.
             marqueeStep++;
             String header = endsOnLegendaries()
@@ -3029,7 +3323,7 @@ public final class GameManager {
                 lines.put(entry, score--);
                 text.put(entry, Component.text(entry, NamedTextColor.YELLOW));
             }
-            if (legendaryAutoStart && legendaries.size() < legendaryMaxActive) {
+            if (legendaryAutoStart && sideCount() < sideCap()) {
                 long left = Math.max(0, nextLegendaryAt - System.currentTimeMillis());
                 String next = " next ★ in " + formatTime((int) (left / 1000));
                 lines.put(next, score);
@@ -3061,25 +3355,45 @@ public final class GameManager {
     private void completeLegendary(ActiveLegendary l, Player winner) {
         if (!legendaries.contains(l)) return;
         Task task = l.task();
-        Tier.Settings s = tierSettings.get(Tier.LEGENDARY);
+        boolean milestone = l.kind == StoryMode.Kind.MILESTONE;
+        Tier tier = milestone ? Tier.EPIC : Tier.LEGENDARY; // milestones play for Epic stakes
+        Tier.Settings s = tierSettings.get(tier);
         endLegendary(l);
 
         awardWin(winner, task, s.points(), 0, true);
+        if (milestone) stat(winner).legendaryWins--; // (a milestone isn't a legendary: no Legendary Hunter credit)
         Component who = teams.enabled()
                 ? teams.losersLabel(teams.sideOf(winner))
                 : Component.text("Everyone else", NamedTextColor.GOLD, TextDecoration.BOLD);
-        broadcast(Component.text("★★★ ", NamedTextColor.GOLD)
-                .append(Component.text(winner.getName(), NamedTextColor.GREEN, TextDecoration.BOLD))
-                .append(Component.text(" completed the LEGENDARY ", NamedTextColor.GOLD, TextDecoration.BOLD))
-                .append(Component.text(task.name(), NamedTextColor.YELLOW, TextDecoration.BOLD))
-                .append(Component.text("! ", NamedTextColor.GOLD, TextDecoration.BOLD))
-                .append(who)
-                .append(Component.text(": " + s.punishment() + " ★★★", NamedTextColor.GOLD, TextDecoration.BOLD)));
+        if (milestone) {
+            broadcast(Component.text("▶ ", tier.color())
+                    .append(Component.text(winner.getName(), NamedTextColor.GREEN, TextDecoration.BOLD))
+                    .append(Component.text(" reached the milestone ", tier.color(), TextDecoration.BOLD))
+                    .append(Component.text(task.name(), NamedTextColor.WHITE, TextDecoration.BOLD))
+                    .append(Component.text("! ", tier.color(), TextDecoration.BOLD))
+                    .append(who)
+                    .append(Component.text(": " + s.punishment(), tier.color(), TextDecoration.BOLD)));
+        } else {
+            broadcast(Component.text("★★★ ", NamedTextColor.GOLD)
+                    .append(Component.text(winner.getName(), NamedTextColor.GREEN, TextDecoration.BOLD))
+                    .append(Component.text(" completed the LEGENDARY ", NamedTextColor.GOLD, TextDecoration.BOLD))
+                    .append(Component.text(task.name(), NamedTextColor.YELLOW, TextDecoration.BOLD))
+                    .append(Component.text("! ", NamedTextColor.GOLD, TextDecoration.BOLD))
+                    .append(who)
+                    .append(Component.text(": " + s.punishment() + " ★★★", NamedTextColor.GOLD, TextDecoration.BOLD)));
+        }
         Effects.sound(Sound.UI_TOAST_CHALLENGE_COMPLETE, 0.8f);
-        Effects.celebrate(winner, Tier.LEGENDARY);
+        Effects.celebrate(winner, tier);
         for (Player p : losersFor(winner)) {
-            giveDrink(p, Tier.LEGENDARY, s.punishment(), s.sips(),
-                    Component.text(winner.getName() + " got the legendary", NamedTextColor.GRAY));
+            giveDrink(p, tier, s.punishment(), s.sips(),
+                    Component.text(winner.getName() + (milestone ? " reached the milestone" : " got the legendary"), NamedTextColor.GRAY));
+        }
+
+        if (!l.side()) {
+            // A story beat: the story moves on (and never counts towards end-after-legendaries)
+            if (storyActive) story.onBeatComplete(task, l.kind, winner);
+            updateLegendaryBars();
+            return;
         }
 
         // The game ends once enough legendaries are done
@@ -3108,7 +3422,7 @@ public final class GameManager {
 
     /** A /drink start game that ends when its legendaries are done (no new ones are added). */
     private boolean endsOnLegendaries() {
-        return endAfterLegendaries > 0 && gameStartedAt != 0;
+        return endAfterLegendaries > 0 && gameStartedAt != 0 && !storyActive; // story: the dragon ends the game
     }
 
     private void endLegendary(ActiveLegendary l) {
@@ -3131,12 +3445,13 @@ public final class GameManager {
                     ? "No legendaries running. Use /drink legendary new to add one."
                     : "No legendaries yet - the first one is revealed on the first /drink spin.", NamedTextColor.GRAY));
         } else {
-            to.sendMessage(Component.text("★ Legendaries running (" + legendaries.size() + "/" + legendaryMaxActive + "):", NamedTextColor.GOLD));
+            to.sendMessage(Component.text("★ Legendaries running (" + sideCount() + "/" + sideCap() + "):", NamedTextColor.GOLD));
             for (ActiveLegendary l : legendaries) {
-                to.sendMessage(Component.text("  - " + l.task().name(), NamedTextColor.YELLOW));
+                String tag = l.kind == StoryMode.Kind.STORY ? "  (story)" : l.kind == StoryMode.Kind.MILESTONE ? "  (milestone)" : "";
+                to.sendMessage(Component.text("  - " + l.task().name() + tag, NamedTextColor.YELLOW));
             }
         }
-        if (legendaryAutoStart && sessionStarted && legendaries.size() < legendaryMaxActive) {
+        if (legendaryAutoStart && sessionStarted && sideCount() < sideCap()) {
             long wait = Math.max(0, nextLegendaryAt - System.currentTimeMillis());
             to.sendMessage(Component.text("Next one is added in " + formatTime((int) (wait / 1000)) + ".", NamedTextColor.GRAY));
         }
@@ -3157,6 +3472,106 @@ public final class GameManager {
         }
         fxRunning = true;
         runFx(steps, 0);
+    }
+
+    /** A story legendary's reveal (no vote), played once the game is idle. */
+    private void revealStoryLegendary(Task task) {
+        List<Effects.Step> steps = new ArrayList<>();
+        Effects.addTierReveal(steps, Tier.LEGENDARY, tierSettings.get(Tier.LEGENDARY));
+        steps.add(new Effects.Step(4, () -> {
+            story.revealEnded();
+            // (the story may have moved past it while the animation played, e.g. someone reached the End)
+            if (storyActive && !storyBeatActive(task) && story.revealWanted(task)) startLegendary(task, true, StoryMode.Kind.STORY);
+        }));
+        story.revealStarted(task); // (cleared by the last step, or by stopFx if the animation is cut short)
+        fxRunning = true;
+        runFx(steps, 0);
+    }
+
+    // ------------------------------------------------- hooks used by StoryMode
+
+    boolean storyBeatActive(Task task) {
+        for (ActiveLegendary l : legendaries) if (!l.side() && l.task().equals(task)) return true;
+        return false;
+    }
+
+    /** Start a story legendary or milestone straight away (milestones need no reveal). */
+    void startStoryBeat(Task task, StoryMode.Kind kind) {
+        if (!storyBeatActive(task)) startLegendary(task, true, kind);
+    }
+
+    /** End a story legendary or milestone quietly: no drinks. */
+    void endStoryBeat(Task task) {
+        for (ActiveLegendary l : new ArrayList<>(legendaries)) {
+            if (!l.side() && l.task().equals(task)) endLegendary(l);
+        }
+    }
+
+    /** This player wins that story beat now (it's started silently first if it wasn't running). */
+    boolean storyWin(Task task, StoryMode.Kind kind, Player winner) {
+        ActiveLegendary found = null;
+        for (ActiveLegendary l : legendaries) if (l.kind == kind && l.task().equals(task)) found = l;
+        if (found == null) {
+            startLegendary(task, false, kind);
+            found = legendaries.get(legendaries.size() - 1);
+        }
+        completeLegendary(found, winner);
+        return true;
+    }
+
+    /** Is a round (or one of a Turbo round's tasks) running that this milestone would overlap? */
+    boolean roundOverlaps(Task milestone) {
+        if (!StoryMode.canOverlap(milestone)) return false;
+        if (state == State.SPINNING) return true; // the rolled task isn't known yet: wait for it to start
+        if (state != State.ACTIVE || current == null) return false;
+        if (StoryMode.overlaps(current, milestone)) return true;
+        for (TurboSub sub : turbo) if (!sub.done && StoryMode.overlaps(sub.task(), milestone)) return true;
+        return false;
+    }
+
+    /** A chapter change: side legendaries that aren't in the new chapter's list end (no drinks). */
+    void endSideLegendariesNotIn(List<Task> allowed) {
+        for (ActiveLegendary l : new ArrayList<>(legendaries)) {
+            if (!l.side() || allowed.contains(l.task())) continue;
+            endLegendary(l);
+            broadcast(Component.text("Legendary \"" + l.task().name() + "\" is over - it doesn't fit this chapter. No drinks.", NamedTextColor.GRAY));
+        }
+    }
+
+    List<String> storyBeatNames(StoryMode.Kind kind) {
+        List<String> out = new ArrayList<>();
+        for (ActiveLegendary l : legendaries) if (l.kind == kind) out.add(l.task().name());
+        return out;
+    }
+
+    /** "team: true" tasks: Teams, with at least 2 online participants on every team. */
+    boolean teamTasksPlayable() {
+        if (!teams.enabled() || teams.active().isEmpty()) return false;
+        Map<TeamManager.Side, Integer> count = new EnumMap<>(TeamManager.Side.class);
+        for (Player p : participants()) {
+            TeamManager.Side side = teams.sideOf(p);
+            if (side != null) count.merge(side, 1, Integer::sum);
+        }
+        for (TeamManager.Side side : teams.active()) if (count.getOrDefault(side, 0) < 2) return false;
+        return true;
+    }
+
+    void noteDragonKill(Player p) {
+        stat(p).dragonKills++;
+    }
+
+    /** The dragon is dead: the game ends once the celebration has played. */
+    void scheduleStoryEnd() {
+        // (an op may end this game and start the next one in the meantime; gameStartedAt moves on a pause, so count games)
+        final int game = gamesStarted;
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (gameStartedAt != 0 && gamesStarted == game && storyActive) endGame();
+        }, 120L);
+    }
+
+    /** Something on the story's sidebar block changed. */
+    void storyChanged() {
+        updateLegendaryBars();
     }
 
     // ------------------------------------------------------------ legendary vote
@@ -3186,6 +3601,12 @@ public final class GameManager {
             if (first) Effects.addFirstLegendReveal(after, List.of(win), tierSettings.get(Tier.LEGENDARY));
             after.add(new Effects.Step(4, () -> {
                 firstLegendShown = true;
+                if (storyActive && !availableLegendaries().contains(win)) {
+                    // The chapter changed while everyone was voting: that one doesn't fit any more
+                    broadcast(Component.text("\"" + win.name() + "\" doesn't fit the story any more (the chapter changed) - it isn't started. No drinks.",
+                            NamedTextColor.GRAY));
+                    return;
+                }
                 startLegendary(win, !first);
             }));
             steps.addAll(steps.indexOf(close[0]) + 1, after); // run straight after this step
@@ -3302,7 +3723,18 @@ public final class GameManager {
             }
             if (used.size() + unpicked < 2) return "Everyone is on the same team - at least 2 teams need players.";
         }
-        if (totalTasks() == 0) return "No valid tasks configured - check config.yml and the server log.";
+        if (storyNext) {
+            String why = storyStartProblem();
+            if (why != null) return why;
+        }
+        // The mode chosen with /drink mode is latched for this game
+        storyActive = storyNext;
+        if (storyActive) story.begin(); else story.reset();
+        if (totalTasks() == 0) {
+            storyActive = false;
+            story.reset();
+            return "No valid tasks configured - check config.yml and the server log.";
+        }
 
         if (teamMode) teams.enable(ps, teamCount, teamPicking ? teamPicks : Map.of());
         else teams.disable();
@@ -3317,8 +3749,13 @@ public final class GameManager {
             for (Player p : participants()) if (teams.sideOf(p) != null && teams.sideOf(p).name().equals(side)) m.add(p);
             return m;
         };
+        // Story "team: all" tasks need the whole team (latched when each Challenge is made)
+        Challenge.teamAllOf = t -> storyActive && teams.enabled() && story.teamAll(t);
         gameStartedAt = System.currentTimeMillis(); // odds scale from here
-        gameEndsAt = gameLengthMinutes > 0 ? gameStartedAt + gameLengthMinutes * 60_000L : 0;
+        gamesStarted++;
+        // Story: game.length-minutes is ignored (the dragon ends it), story.max-minutes is the only cap
+        int capMinutes = storyActive ? story.maxMinutes() : gameLengthMinutes;
+        gameEndsAt = capMinutes > 0 ? gameStartedAt + capMinutes * 60_000L : 0;
         lastWarnedMinute = -1;
         legendariesDone = 0;
         skipsUsed.clear(); // everyone gets a fresh skip
@@ -3372,6 +3809,67 @@ public final class GameManager {
         }));
         fxRunning = true;
         runFx(steps, 0);
+        return null;
+    }
+
+    // ============================================================ story mode
+
+    public StoryMode story() {
+        return story;
+    }
+
+    /** Is the running game a story game? */
+    public boolean storyActive() {
+        return storyActive;
+    }
+
+    /** How many games have been started since the plugin loaded (to tell one game's state from the next). */
+    int gamesStarted() {
+        return gamesStarted;
+    }
+
+    /** Is the opening (intro, first spin, GO) still to come? */
+    boolean openingPending() {
+        return openingPending;
+    }
+
+    /** Is the NEXT game a story game (/drink mode)? */
+    public boolean storyNext() {
+        return storyNext;
+    }
+
+    /** /drink mode story|classic - for the next game. Returns an error, or null. */
+    public String setStoryNext(boolean on) {
+        if (gameStartedAt != 0 || openingPending) return "A game is running - change the mode once it has ended (/drink end).";
+        storyNext = on;
+        return null;
+    }
+
+    /** config teams.friendly-fire: can teammates hurt each other? */
+    public boolean teamsFriendlyFire() {
+        return teamsFriendlyFire;
+    }
+
+    /** Why a story game can't start right now (null = it can). */
+    private String storyStartProblem() {
+        if (!story.requireLiveDragon()) return null;
+        org.bukkit.World end = null;
+        for (org.bukkit.World w : Bukkit.getWorlds()) {
+            if (w.getEnvironment() == org.bukkit.World.Environment.THE_END) {
+                end = w;
+                break;
+            }
+        }
+        if (end == null) return "Story mode needs an End world, and this server has none (allow-end in server.properties).";
+        try {
+            org.bukkit.boss.DragonBattle battle = end.getEnderDragonBattle();
+            if (battle != null && battle.hasBeenPreviouslyKilled()) {
+                return "The dragon in this world has already been killed - story mode needs a fresh world "
+                        + "(or set story.require-live-dragon: false).";
+            }
+        } catch (Throwable ignored) {
+            // can't tell on this server - let it start
+        }
         return null;
     }
 
@@ -3497,6 +3995,7 @@ public final class GameManager {
     /** /drink end - stop everything, then the awards ceremony and final scores. */
     public void endGame() {
         setDoubleTime(0);
+        endShrink();
         giftsUntil = 0;
         cheersUntil = 0;
         pausePending = false;
@@ -3508,8 +4007,7 @@ public final class GameManager {
         if (objective != null) objective.displayName(Component.text("Total sips", NamedTextColor.GOLD, TextDecoration.BOLD));
         returnSwapped(); // nobody stays body-swapped after the game
         firstLegendShown = false;
-        if (fxTask != null) fxTask.cancel();
-        fxRunning = false;
+        stopFx();
         if (state != State.IDLE) {
             if (spinTask != null) spinTask.cancel();
             endRound();
@@ -3522,6 +4020,9 @@ public final class GameManager {
         streakCount = 0;
         sessionStarted = false;
         nextLegendaryAt = 0;
+        story.reset();
+        storyActive = false;
+        updateLegendaryBars(); // takes the story header off the sidebar
 
         Component teamResult = null;
         if (teams.enabled()) {
@@ -3537,6 +4038,13 @@ public final class GameManager {
         }));
         fxRunning = true;
         runFx(steps, 0);
+    }
+
+    /** Cut the running animation short (a story legendary reveal in it is abandoned). */
+    private void stopFx() {
+        if (fxTask != null) fxTask.cancel();
+        fxRunning = false;
+        story.revealEnded();
     }
 
     private void runFx(List<Effects.Step> steps, int i) {
@@ -3564,21 +4072,29 @@ public final class GameManager {
     public String newLegendary() {
         String err = checkCanReveal();
         if (err != null) return err;
-        if (legendaries.size() >= legendaryMaxActive) {
-            return "Already at the max of " + legendaryMaxActive + ". Use /drink legendary skip to replace the oldest.";
+        if (sideCount() >= sideCap()) {
+            return "Already at the max of " + sideCap() + ". Use /drink legendary skip to replace the oldest.";
         }
-        if (availableLegendaries().isEmpty()) return "Every legendary is already running.";
+        if (availableLegendaries().isEmpty()) {
+            return storyActive ? "No side legendary can come up in this chapter right now." : "Every legendary is already running.";
+        }
         sessionStarted = true;
         revealLegendaryInBackground();
         return null;
     }
 
-    /** /drink legendary skip - replace the oldest one with a new one. */
+    /** /drink legendary skip - replace the oldest one with a new one. Story legendaries and milestones can't be skipped. */
     public String skipLegendary() {
         String err = checkCanReveal();
         if (err != null) return err;
-        if (legendaries.isEmpty()) return newLegendary();
-        ActiveLegendary oldest = legendaries.get(0);
+        ActiveLegendary oldest = null;
+        for (ActiveLegendary l : legendaries) {
+            if (l.side()) {
+                oldest = l;
+                break;
+            }
+        }
+        if (oldest == null) return newLegendary();
         endLegendary(oldest);
         broadcast(Component.text("Legendary \"" + oldest.task().name() + "\" skipped.", NamedTextColor.GRAY));
         sessionStarted = true;
@@ -3588,8 +4104,8 @@ public final class GameManager {
 
     /** /drink legendary stop - clear them all (the timer keeps going). */
     public boolean stopLegendary() {
-        if (legendaries.isEmpty()) return false;
-        endAllLegendaries();
+        if (sideCount() == 0) return false;
+        for (ActiveLegendary l : new ArrayList<>(legendaries)) if (l.side()) endLegendary(l); // the story's stay
         nextLegendaryAt = System.currentTimeMillis() + legendaryIntervalMs;
         broadcast(Component.text("All legendaries cancelled - no drinks. Next one in "
                 + formatTime((int) (legendaryIntervalMs / 1000)) + ".", NamedTextColor.GRAY));
@@ -3603,12 +4119,12 @@ public final class GameManager {
         if (spinTask != null) spinTask.cancel();
         autoSeconds = 0;
         if (backgroundTask != null) backgroundTask.cancel();
-        if (fxTask != null) fxTask.cancel();
-        fxRunning = false;
+        stopFx();
         lobby = false; // server stopping: give everyone their game mode back
         pausePending = false;
         if (paused) freezeWorld(false); // never leave the server frozen
         setDoubleTime(0);               // ...or running at double speed
+        endShrink();                    // ...or anyone half size
         paused = false;
         cancelOpening();
         endRound();
@@ -3616,6 +4132,8 @@ public final class GameManager {
         rules.stop();
         hitman.cleanup();
         boss.cleanup();
+        story.reset();
+        storyActive = false;
     }
 
     // =============================================================== auto spin
@@ -3634,6 +4152,8 @@ public final class GameManager {
      */
     private void compassTick(List<Player> ps) {
         if (!sessionStarted) return;
+        // Story, from the gathering on: compasses point at the End portal instead (StoryMode)
+        if (storyActive && story.chapter().atLeast(StoryMode.Chapter.GATHERING)) return;
         for (Player p : ps) {
             if (hitman.isHunter(p) || !p.getInventory().contains(org.bukkit.Material.COMPASS)) continue;
             Player nearest = null;
@@ -3699,7 +4219,7 @@ public final class GameManager {
 
     // ================================================================= helpers
 
-    private List<Player> participants() {
+    List<Player> participants() {
         List<Player> list = new ArrayList<>();
         for (Player p : Bukkit.getOnlinePlayers()) {
             if (isParticipant(p)) list.add(p);
@@ -3711,7 +4231,7 @@ public final class GameManager {
         return p.getGameMode() != GameMode.SPECTATOR;
     }
 
-    private static void broadcast(Component msg) {
+    static void broadcast(Component msg) {
         Bukkit.broadcast(Component.text("[DrinkCraft] ", NamedTextColor.DARK_AQUA).append(msg));
     }
 

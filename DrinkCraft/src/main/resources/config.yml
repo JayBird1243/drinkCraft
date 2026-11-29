@@ -1,6 +1,6 @@
 # Don't change this. When the plugin updates, an older config is moved to config-old.yml
 # and replaced with the new one automatically.
-config-version: 2
+config-version: 3
 
 # ============================================================
 #  DrinkCraft - first to finish the task wins, everyone else drinks
@@ -136,6 +136,10 @@ death-tax:
 rules:
   penalty-sips: 1
   cooldown-seconds: 5          # can't be penalised more often than this
+
+# Teams games (/drink start teams)
+teams:
+  friendly-fire: false         # false = teammates can't hurt each other
 
 # ------------------------------------------------------------
 #  Legendary = big BACKGROUND challenges.
@@ -345,15 +349,32 @@ task-roll-frames: 16
 #                         enchanted armour, spawned near them; first to kill THEIR OWN wins
 #          RULE         - not a race: a rule for <amount> minutes, break it and drink. target is one of
 #                         no_jumping, no_sprinting, no_crafting, no_eating, no_sneaking, pacifist,
-#                         touch_grass
+#                         touch_grass, no_eye_contact (making an enderman angry at you costs a sip)
 #          MODIFIER     - not a race: changes the game. target is one of
 #                         double (drinks x2 for <amount> rounds),
 #                         zoomies / moon (<amount> minutes), swap (everyone swaps places for 1 minute, then goes back), buddies (<amount> minutes), cheers (10 seconds: every 10 blocks anyone breaks = a sip for everyone),
 #                         gift (<amount> minutes: every task you complete gives you a random item),
 #                         swap_held (held items move to someone else),
 #                         double_time (it turns night and the server runs at 2x speed for <amount> minutes)
+#                         shrink (everyone is half size for <amount> minutes)
 #          JUMPSCARE    - disguised as a normal task, then a jumpscare. No penalty
 #          GIFT         - everyone gets a random item right away (not in the list by default)
+#   story: (made for story mode - see "story:" below - but they work anywhere the game allows)
+#          DRAGON_DAMAGE   - deal <amount> damage to the dragon (target: any, melee, arrow or bed).
+#                            In story mode it only comes up in the fight, while the dragon is alive
+#          DESTROY_CRYSTAL - destroy <amount> end crystals. In story mode only in the fight, while crystals are left
+#          BARTER       - a piglin picks up a gold ingot you threw
+#          ANGER        - a <target> mob starts targeting you (an enderman: look at it)
+#          PEARL        - teleport <amount>+ blocks with one ender pearl
+#          BED_BOMB     - blow up a bed in the Nether or the End and still be alive 2 seconds later
+#          EVAPORATE    - empty a water bucket where water can't exist (the Nether)
+#          USE          - use or throw a <target> item (e.g. ender_eye)
+#          HANDOFF      - Teams: a teammate picks up a <target> item you threw
+#          AVENGER      - Teams: kill the mob that killed your teammate within 60 seconds
+#          TEAM_TRAVEL  - Teams: travel <amount> blocks while every teammate online stays close
+#                         (story.together-distance) and in the same world
+#          (OPEN_PORTAL and SLAY_DRAGON are the story's own milestone and legendary - not for task lists)
+#          (In story mode the no_eye_contact rule card only comes up in the fight.)
 #  Rule cards, modifiers and jumpscares don't use up the roll: a real task rolls right after.
 #  target: Minecraft id (same as /give or /summon, e.g. diamond, creeper).
 #          "*_log"    = anything ending in _log      (put quotes around these)
@@ -367,6 +388,12 @@ task-roll-frames: 16
 #  last-one: true / false = allow or forbid "last one drinks" for this task.
 #  early:  true = can be one of the first few tasks of a game (see start.easy-rounds).
 #  biome:  [words] = only rolls when the game started in a biome whose id contains one of these.
+#  Story tasks only (story.tasks):
+#  needs:  fortress / stronghold = can't roll until that story legendary has been completed.
+#  team:   true = only rolls in Teams, while every team has 2+ players online.
+#          all  = the same, and the WHOLE team has to do it: for stand-on / height / structure tasks every
+#                 teammate online at once, for counting tasks the team total with everyone chipping in.
+#          (HANDOFF, AVENGER and TEAM_TRAVEL are always team: true.)
 # ------------------------------------------------------------
 tasks:
 
@@ -617,3 +644,243 @@ tasks:
     - { type: MODIFIER, target: gift,    amount: 10, name: "Gift time" }
     # No warning: everyone's held item goes to someone else
     - { type: MODIFIER, target: swap_held,           name: "Hot swap" }
+
+# ============================================================
+#  STORY MODE  (/drink mode story, then /drink start)
+#  The normal rounds keep rolling while the game takes everyone through the whole
+#  of Minecraft, chapter by chapter. The chapter decides which tasks can come up:
+#    1. The Overworld  - from GO
+#    2. The Nether     - once half the players are in the Nether (or nether-fallback-minutes after GO)
+#    3. The Hunt       - once the stronghold legendary is out and half the players are back in the
+#                        Overworld (or hunt-switch-minutes after it came out)
+#    4. The Gathering  - as soon as anyone reaches the End: the dragon can't be hurt yet
+#    5. The Fight      - once everyone is in the End (or gather-minutes later)
+#  Along the way the story hands out STORY LEGENDARIES (find a fortress, find the stronghold,
+#  slay the dragon: legendary stakes, can't be skipped) and MILESTONES (enter the Nether, get a
+#  blaze rod, craft an eye of ender, open the End portal: epic stakes). Killing the dragon ends
+#  the game. In story mode game.length-minutes and game.end-after-legendaries are ignored.
+#  Ops can push a stuck game along with /drink story next.
+# ============================================================
+story:
+  nether-fallback-minutes: 25      # chapter 2 starts this long after GO even if nobody went to the Nether
+  stronghold-fallback-minutes: 20  # the stronghold legendary comes out this long after the fortress was found,
+                                   # even if nobody has crafted an eye of ender yet
+  hunt-switch-minutes: 10          # chapter 3 starts this long after the stronghold legendary came out
+  gather-minutes: 10               # how long the gathering waits for stragglers before the fight opens
+  max-minutes: 0                   # hard cap on a story game (0 = none - the dragon ends it)
+  scaling-minutes: 150             # used instead of scaling.minutes in story mode (it's a longer game)
+  side-legendaries-max: 2          # normal (voted) legendaries running at once, on top of the story's own
+  eye-placed-sips: 1               # every eye of ender put in the portal: everyone who'd lose to the placer drinks this
+  end-death-sips: 3                # dying in the End costs this instead of the normal death tax (you keep your items)
+  give-compass: true               # anyone heading for the End portal without a compass is given one
+  require-live-dragon: true        # refuse to start story mode if this world's dragon has already been killed
+  together-distance: 5             # TEAM_TRAVEL: how close teammates have to stay
+  speed:                           # catch-up speed: sprinting TOWARDS the End portal from far away gives a boost
+    fight-range: 50                #   closer than this to the portal: no boost
+    speed-2-distance: 300          #   50-300 blocks: Speed I,  300-1000: Speed II
+    speed-3-distance: 1000         #   further than this: Speed III
+
+  # Classic tasks (by name, capitals don't matter) left out of chapter 1 because the story
+  # covers them itself.
+  overworld-exclude:
+    - "Get a blaze rod"
+    - "Enter the Nether"
+    - "Get 16 Nether quartz"
+    - "Mine ancient debris"
+    - "Reflect-kill a ghast"
+    - "Break a mob spawner"
+
+  # Each chapter's tasks, by rarity, in the same format as "tasks:" above (plus needs: and team:).
+  # Chapter 1 also uses the whole classic task list (minus overworld-exclude); the other chapters
+  # only use what's here. A chapter's "legendary" list is its pool of voted side legendaries.
+  # No two tasks in a chapter (or a task and that chapter's story legendary / milestone) should
+  # finish on the same thing, or one player would win both at once - keep that in mind if you add any.
+  tasks:
+
+    # ---- Chapter 1: the classic list does the work, these are added on top
+    overworld:
+      common: []
+      uncommon: []
+      rare:
+        - { type: OBTAIN, target: water_bucket,  amount: 1,  name: "Fill a water bucket" }
+      epic: []
+      legendary: []
+      mystery: []
+
+    # ---- Chapter 2: the Nether. Story: find a fortress, get a blaze rod, craft an eye of ender
+    nether:
+      common:
+        - { type: STAND_ON, target: magma_block,             name: "Hot Foot: stand on a magma block" }
+        - { type: PLACE,  target: any,           amount: 30, name: "Bridge Builder: place 30 blocks" }
+        - { type: OBTAIN, target: netherrack,    amount: 16, name: "Get 16 netherrack" }
+        - { type: TRIVIA,                                    name: "Trivia" }
+        - { type: TYPING,                                    name: "Typing race" }
+        - { type: UNSCRAMBLE,                                name: "Unscramble the word" }
+        - { type: COINFLIP,                                  name: "Heads or tails" }
+      uncommon:
+        - { type: OBTAIN, target: glowstone_dust, amount: 8, name: "Glow Up: get 8 glowstone dust" }
+        - { type: BREAK,  target: nether_gold_ore, amount: 5, name: "Fool's Gold: mine 5 nether gold ore" }
+        - { type: WEAR,   target: "golden_*",    amount: 1,  name: "Dress Code: wear a piece of gold armour" }
+        - { type: KILL,   target: zombified_piglin, amount: 1, name: "Poke the Bear: kill a zombified piglin" }
+        # empty a water bucket - it just turns to steam down here
+        - { type: EVAPORATE,                                 name: "Steam Room: try to place water" }
+        # throw a piglin a gold ingot and let it pick it up
+        - { type: BARTER,                                    name: "Gold Digger: barter with a piglin" }
+        - { type: TRIVIA,                                    name: "Trivia" }
+        - { type: MATH,                                      name: "Quick maths" }
+        - { type: COINFLIP,                                  name: "Heads or tails" }
+        - { needs: fortress, type: OBTAIN, target: nether_wart, amount: 1, name: "Get nether wart" }
+        - { team: true, type: TEAM_TRAVEL,       amount: 150, name: "Three-Legged Race: travel 150 blocks side by side" }
+        # a teammate has to pick up the gold ingot you threw
+        - { team: true, type: HANDOFF, target: gold_ingot,   name: "Sharing is Caring: hand your teammate a gold ingot" }
+      rare:
+        # blow up a bed (they explode in the Nether) and still be alive 2 seconds later
+        - { type: BED_BOMB,                                  name: "Bed Bomb: blow up a bed and survive" }
+        # hold one of each at the same time
+        - { type: COLLECT_SET, target: "crimson_fungus, warped_fungus", name: "Fungus Among Us: hold both kinds of fungus" }
+        - { needs: fortress, type: KILL, target: wither_skeleton, amount: 1, name: "Kill a wither skeleton" }
+        - { needs: fortress, type: LOOT_CHEST, target: nether_bridge, name: "Loot a fortress chest" }
+        - { needs: fortress, type: OBTAIN, target: ender_pearl, amount: 1, name: "Get an ender pearl" }
+        - { team: all, needs: fortress, type: STRUCTURE, target: fortress, name: "Buddy System: the whole team inside the fortress" }
+        - { team: true, type: AVENGER,                       name: "Avenger: kill the mob that killed your teammate" }
+      epic:
+        - { needs: fortress, type: OBTAIN, target: blaze_rod, amount: 3, name: "Get 3 more blaze rods" }
+      legendary:
+        - { type: RETURN_TO_SENDER,                          name: "Reflect-kill a ghast" }
+        - { type: RIDE,   target: strider,                   name: "Lava Surfer: ride a strider" }
+        - { type: CRAFT,  target: respawn_anchor,            name: "Checkpoint: craft a respawn anchor" }
+        # any bastion chest: treasure room, bridge, hoglin stable or the rest
+        - { type: LOOT_CHEST, target: "bastion_*",           name: "Bastion Heist: loot a bastion chest" }
+      mystery:
+        - { type: HITMAN,                                    name: "Hitman" }
+        - { type: TURBO,        amount: 3,                   name: "Turbo round" }
+        - { type: REGULAR,                                   name: "A Regular Task" }
+        - { type: BOSS,         target: zombie,     amount: 50,  name: "Boss fight: kill YOUR armoured zombie" }
+        - { type: RULE, target: no_crafting,  amount: 5,  name: "Rule card: No crafting" }
+        - { type: RULE, target: no_eating,    amount: 8,  name: "Rule card: No snacks" }
+        - { type: MODIFIER, target: double,  amount: 3,  name: "Double trouble" }
+        - { type: MODIFIER, target: gift,    amount: 10, name: "Gift time" }
+        - { type: MODIFIER, target: swap_held,           name: "Hot swap" }
+
+    # ---- Chapter 3: the hunt. Story: find the stronghold, open the End portal
+    hunt:
+      common:
+        - { type: EAT,    target: any,                       name: "Eat literally anything" }
+        - { type: PLACE,  target: torch,         amount: 3,  name: "Place 3 torches" }
+        - { type: OBTAIN, target: cobblestone,   amount: 16, name: "Get 16 cobblestone" }
+        - { type: TRIVIA,                                    name: "Trivia" }
+        - { type: TYPING,                                    name: "Typing race" }
+        - { type: UNSCRAMBLE,                                name: "Unscramble the word" }
+        - { type: COINFLIP,                                  name: "Heads or tails" }
+      uncommon:
+        - { type: USE,    target: ender_eye,                 name: "Throw an eye of ender" }
+        - { type: CRAFT,  target: bow,                       name: "Craft a bow" }
+        - { type: OBTAIN, target: water_bucket,  amount: 1,  name: "Fill a water bucket" }
+        - { type: CRAFT,  target: "*_bed",                   name: "Craft a bed" }
+        - { type: CRAFT,  target: glass_bottle,              name: "Craft glass bottles" }
+        - { type: OBTAIN, target: carved_pumpkin, amount: 1, name: "Carve a pumpkin" }
+        - { type: TRIVIA,                                    name: "Trivia" }
+        - { type: MATH,                                      name: "Quick maths" }
+        - { type: COINFLIP,                                  name: "Heads or tails" }
+        # stone, mossy, cracked and infested stone bricks all count
+        - { needs: stronghold, type: BREAK, target: "*stone_bricks", amount: 10, name: "Renovation: mine 10 stone bricks" }
+        - { needs: stronghold, type: STAND_ON, target: end_portal_frame, name: "Stand on the portal frame" }
+        - { team: true, type: TEAM_TRAVEL,       amount: 300, name: "Three-Legged Race: travel 300 blocks side by side" }
+      rare:
+        - { type: OBTAIN, target: arrow,         amount: 16, name: "Get 16 arrows" }
+        - { type: OBTAIN, target: ender_pearl,   amount: 1,  name: "Get an ender pearl" }
+        - { type: REACH_Y_BELOW, y: 0,                       name: "Get below Y=0" }
+        - { needs: stronghold, type: KILL, target: silverfish, amount: 1, name: "Kill a silverfish" }
+        # corridor, crossing or library
+        - { needs: stronghold, type: LOOT_CHEST, target: "stronghold_*", name: "Loot a stronghold chest" }
+        - { team: all, needs: stronghold, type: STRUCTURE, target: stronghold, name: "Buddy System: the whole team inside the stronghold" }
+        - { team: true, type: AVENGER,                       name: "Avenger: kill the mob that killed your teammate" }
+      epic:
+        - { type: OBTAIN, target: ender_eye,     amount: 3,  name: "Get 3 more eyes of ender" }
+        - { type: CRAFT,  target: golden_apple,              name: "Craft a golden apple" }
+      legendary:
+        - { type: WEAR,    target: "diamond_*",   amount: 4,  name: "Wear full diamond armour" }
+        - { type: ENCHANT, target: any,                       name: "Enchant something" }
+        - { type: KILL,    target: hostile,       amount: 30, name: "Kill 30 hostile mobs" }
+      mystery:
+        - { type: HITMAN,                                    name: "Hitman" }
+        - { type: TURBO,        amount: 3,                   name: "Turbo round" }
+        - { type: REGULAR,                                   name: "A Regular Task" }
+        - { type: BOSS,         target: zombie,     amount: 50,  name: "Boss fight: kill YOUR armoured zombie" }
+        - { type: RULE, target: no_jumping,   amount: 5,  name: "Rule card: No jumping" }
+        - { type: RULE, target: no_sprinting, amount: 5,  name: "Rule card: No running" }
+        - { type: RULE, target: no_crafting,  amount: 5,  name: "Rule card: No crafting" }
+        - { type: RULE, target: no_eating,    amount: 8,  name: "Rule card: No snacks" }
+        - { type: RULE, target: no_sneaking,  amount: 10, name: "Rule card: No crouching" }
+        - { type: RULE, target: pacifist,     amount: 8,  name: "Rule card: Pacifist" }
+        - { type: RULE, target: touch_grass,  amount: 5,  name: "Rule card: The grass is lava" }
+        - { type: MODIFIER, target: double,  amount: 3,  name: "Double trouble" }
+        - { type: MODIFIER, target: zoomies, amount: 3,  name: "Zoomies" }
+        - { type: MODIFIER, target: moon,    amount: 3,  name: "Moon gravity" }
+        - { type: MODIFIER, target: double_time, amount: 2, name: "Double time" }
+        - { type: MODIFIER, target: gift,    amount: 10, name: "Gift time" }
+        - { type: MODIFIER, target: swap_held,           name: "Hot swap" }
+
+    # ---- Chapter 4: the gathering. Players are spread over all three dimensions,
+    # so these work anywhere
+    gathering:
+      common:
+        - { type: TRIVIA,                                    name: "Trivia" }
+        - { type: TYPING,                                    name: "Typing race" }
+        - { type: UNSCRAMBLE,                                name: "Unscramble the word" }
+        - { type: COINFLIP,                                  name: "Heads or tails" }
+        - { type: JUMP,                          amount: 20, name: "Jump 20 times" }
+        - { type: SNEAK,                         amount: 20, name: "Crouch 20 times" }
+        - { type: EAT,    target: any,                       name: "Eat literally anything" }
+      uncommon:
+        - { type: TRIVIA,                                    name: "Trivia" }
+        - { type: MATH,                                      name: "Quick maths" }
+        - { type: UNSCRAMBLE,                                name: "Unscramble the word" }
+        - { type: TYPING,                                    name: "Typing race" }
+        - { type: COINFLIP,                                  name: "Heads or tails" }
+      rare:
+        - { type: TRIVIA,                                    name: "Trivia" }
+        - { type: MATH,                                      name: "Quick maths" }
+      epic: []
+      legendary: []
+      mystery:
+        - { type: MODIFIER, target: double,  amount: 3,  name: "Double trouble" }
+        - { type: MODIFIER, target: gift,    amount: 10, name: "Gift time" }
+
+    # ---- Chapter 5: the fight. Story: slay the dragon
+    fight:
+      common:
+        - { type: BREAK,  target: end_stone,     amount: 3,  name: "Renovation: mine 3 end stone" }
+        # look an enderman in the eye
+        - { type: ANGER,  target: enderman,                  name: "Staring Contest: make an enderman angry at you" }
+        - { type: TRIVIA,                                    name: "Trivia" }
+        - { type: COINFLIP,                                  name: "Heads or tails" }
+      uncommon:
+        - { type: KILL,   target: enderman,      amount: 2,  name: "Enderman Hunter: kill 2 endermen" }
+        - { type: REACH_Y_ABOVE, y: 76,                      name: "Penthouse: climb on top of a pillar (Y=76)" }
+        # only comes up while there's a crystal left
+        - { type: DESTROY_CRYSTAL,               amount: 1,  name: "Pop: destroy an end crystal" }
+        - { type: DRAGON_DAMAGE, target: melee,  amount: 1,  name: "Dragon Tickler: hit the dragon with a melee attack" }
+        - { type: BIG_FALL,                      amount: 20, name: "Frequent Flyer: survive a 20-block fall" }
+        - { type: MATH,                                      name: "Quick maths" }
+      rare:
+        - { type: DRAGON_DAMAGE, target: any,    amount: 20, name: "Chip Damage: deal 20 damage to the dragon" }
+        # one throw that takes you 30+ blocks
+        - { type: PEARL,                         amount: 30, name: "Long Pearl: teleport 30+ blocks with a pearl" }
+        - { type: BREAK,  target: obsidian,      amount: 1,  name: "Demolition: mine a block of pillar obsidian" }
+        - { type: OBTAIN, target: dragon_breath, amount: 1,  name: "Bottled Rage: collect dragon's breath" }
+        - { team: all, type: DESTROY_CRYSTAL,    amount: 1,  name: "Crossfire: every teammate destroys a crystal" }
+        - { team: all, type: REACH_Y_ABOVE, y: 76,           name: "Pillar People: the whole team on top of pillars" }
+        - { team: true, type: AVENGER,                       name: "Avenger: kill the mob that killed your teammate" }
+      epic:
+        # a bed blown up near the dragon (they explode in the End)
+        - { type: DRAGON_DAMAGE, target: bed,    amount: 1,  name: "Sweet Dreams: hurt the dragon with a bed" }
+        # team total of 50, and every teammate has to land at least one hit
+        - { team: all, type: DRAGON_DAMAGE, target: any, amount: 50, name: "Focus Fire: deal 50 dragon damage, everyone contributing" }
+      legendary: []
+      mystery:
+        - { type: RULE, target: no_eye_contact, amount: 5, name: "Rule card: Don't make eye contact" }
+        - { type: MODIFIER, target: shrink,  amount: 2,  name: "Shrunk" }
+        - { type: MODIFIER, target: double,  amount: 3,  name: "Double trouble" }
+        - { type: MODIFIER, target: swap_held,           name: "Hot swap" }
+        - { type: TURBO,        amount: 3,                   name: "Turbo round" }

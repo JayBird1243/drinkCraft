@@ -43,12 +43,17 @@ To let friends join:
 | `/drink start` | **Starts the night.** Shows two buttons to click: **Free for all** or **Teams**. Then the opening sequence and the first roll, with a new task auto-rolling 3 seconds after each one ends |
 | `/drink start ffa` / `teams` | Same, without the menu |
 | `/drink start teams <2-8> <random\|pick>` | Teams game with that many teams, split at random or picked by the players |
+| `/drink mode` | Shows whether the next game is **Classic** or **Story**, with two buttons to switch |
+| `/drink mode story` / `classic` | Sets the mode for the next game. You can't change it while a game is running |
+| `/drink story` | In a story game: the chapter, the story legendary, the milestone, the next timer and how many players are in each dimension |
+| `/drink story next` | **Ops only.** Pushes a stuck story on to the next step: skips the current beat (no drinks) or moves to the next chapter |
+| `/drink story phase <chapter>` | **Ops only.** A testing and recovery tool: jumps to a chapter (`overworld`, `nether`, `hunt`, `gathering` or `fight`), forwards or back. Going back only changes the tasks: the story legendaries and milestones aren't rewound (`/drink story next` moves them on) |
 | `/drink join <team>` | Join a team while teams are being picked |
 | `/drink team <player> <team>` | Moves a player to another team |
 | `/skip` | **Everyone gets one per game.** Rerolls the current task for everyone, no drinks |
 | `/drink pause` / `resume` | Votes to pause or resume. It passes when half the players have voted. While paused, every timer stops, mobs and the world freeze, nothing counts, and everyone is held in place and can't be hurt. Ops can add `now` to skip the vote |
 | `/drink lobby` | Puts everyone back in adventure mode until the next start |
-| (automatic) | A game started with `/drink start` ends when 3 legendaries have been completed, or after 1 hour 30 minutes, whichever comes first. The time left shows on the sidebar, with warnings at 30, 15, 5 and 1 minutes. Pauses don't count |
+| (automatic) | A game started with `/drink start` ends when 3 legendaries have been completed, or after 1 hour 30 minutes, whichever comes first. The time left shows on the sidebar, with warnings at 30, 15, 5 and 1 minutes. Pauses don't count. (In story mode the dragon ends the game instead) |
 | `/drink end` | Ends the night: the awards ceremony, then final scores |
 | `/drink spin` | Rolls a rarity, then a task, and starts a round |
 | `/drink spin legendary` | Forces a tier (good for testing each animation) |
@@ -117,7 +122,7 @@ Fall from 20+ blocks and land in water you place on the way down. It counts if y
 ### Points and modes
 - Winning a round scores points by rarity: Common 1, Uncommon 2, Rare 3, ??? 4, Epic 5, Legendary 10. The sidebar shows each player's total sips for the night, with no cap, and the tab list shows points.
 - **Free for all:** the winner is safe and everyone else drinks.
-- **Teams:** 2 to 8 teams (Red, Blue, Green, Yellow, Aqua, Pink, Orange, White). The host picks how many, then **Random** (split evenly) or **Pick your team** (everyone clicks a team in chat, or types `/drink join <colour>`, then the host clicks START; anyone who didn't pick is placed on the smallest team). When someone wins, **every other team** drinks and the points go to the winner's team. In Hitman, your target is always on another team. The sidebar shows only each team's combined sips. Counting tasks add up across the team: if the task is "Get 3 diamonds", one teammate's 2 plus another's 1 wins it. The same goes for kills, blocks mined, items gathered, wool colours and every-ore sets. Things you do with your own body (wear, ride, reach a height, enter the Nether) still need one player to do them.
+- **Teams:** 2 to 8 teams (Red, Blue, Green, Yellow, Aqua, Pink, Orange, White). The host picks how many, then **Random** (split evenly) or **Pick your team** (everyone clicks a team in chat, or types `/drink join <colour>`, then the host clicks START; anyone who didn't pick is placed on the smallest team). When someone wins, **every other team** drinks and the points go to the winner's team. Teammates can't hurt each other (set `teams.friendly-fire: true` in the config to allow it). In Hitman, your target is always on another team, so Hitman doesn't come up when uneven teams would give someone a teammate to hunt. In a boss fight, a teammate killing your boss counts as a win for your team. The sidebar shows only each team's combined sips. Counting tasks add up across the team: if the task is "Get 3 diamonds", one teammate's 2 plus another's 1 wins it. The same goes for kills, blocks mined, items gathered, wool colours and every-ore sets. Things you do with your own body (wear, ride, reach a height, enter the Nether) still need one player to do them.
 
 ### Everyone does it
 About 1 in 5 of the time, a quick task is flipped: **everyone** has to do it. The first to finish still gets the win and the points. Every player who finishes halves the time left for everyone else, down to a minimum of 20 seconds. When time runs out, **everyone who hasn't finished** drinks the normal amount for that rarity. It needs at least 3 players and never happens in Teams.
@@ -137,7 +142,7 @@ These aren't races. They change the game and the next task rolls as usual.
 - **Gift time (modifier):** for 10 minutes, every task you complete gives you a free random item from the game. That includes winning a round, being safe in an "everyone does it" round, winning part of a turbo round and completing a legendary.
 
 ### Awards
-`/drink end` runs a ceremony: Monster Slayer, Human Excavator, Master Crafter, Assassin, Boss Slayer, Legendary Hunter, Speed Demon, Hot Streak, Rule Breaker, Slowpoke, Crash Test Dummy, Biggest Loser, and MVP last. Only awards someone earned are shown.
+`/drink end` runs a ceremony: Monster Slayer, Human Excavator, Master Crafter, Assassin, Boss Slayer, Dragon Slayer, Legendary Hunter, Speed Demon, Hot Streak, Rule Breaker, Slowpoke, Crash Test Dummy, Biggest Loser, and MVP last. Only awards someone earned are shown.
 
 ### Locator bar
 The plugin turns off Minecraft's own locator bar (the strip on the XP bar that points at other players). Set `disable-locator-bar: false` in the config to leave it alone.
@@ -165,6 +170,72 @@ How a round works:
 - The sidebar keeps a running drink count for each player.
 - If nobody finishes before the timer runs out, everyone takes a sip. You can change this in the config.
 - Spectators are left out, so `/gamemode spectator` lets someone sit out.
+
+### Story mode
+Story mode takes you through the whole of Minecraft in one night: Overworld, Nether, stronghold, End, dragon. The normal rounds keep rolling the whole time, but the tasks change to fit where you are in the story. It works with Free for all and Teams.
+
+**Turning it on:** run `/drink mode story` (or click **STORY** in `/drink mode` or the `/drink start` menu), then `/drink start` as usual. The mode sticks until you change it back with `/drink mode classic` or the server restarts.
+
+**You need a fresh world.** Story mode won't start if the server has no End, or if this world's dragon has already been killed. Set `story.require-live-dragon: false` to start anyway.
+
+#### The five chapters
+Chapters only move forward. A new chapter never cuts a round short: it changes the tasks from the next roll.
+
+| Chapter | Begins | Tasks |
+|---|---|---|
+| 1. The Overworld | At GO | The normal task list, minus a few Nether tasks the story covers itself |
+| 2. The Nether | Once half the players are in the Nether, or 25 minutes after GO | Nether tasks: magma blocks, gold, piglins, fungus, fortress loot |
+| 3. The Hunt | Once the stronghold legendary is out and half the players are back in the Overworld, or 10 minutes after it came out | Eyes of ender, pearls, arrows, stronghold tasks |
+| 4. The Gathering | As soon as anyone reaches the End | Things you can do anywhere (chat questions, jumping, eating), since everyone is spread out |
+| 5. The Fight | Once everyone is in the End, or 10 minutes after the gathering began | End stone, endermen, crystals, pillars and the dragon |
+
+A chapter change shows a title on everyone's screen and a line in chat.
+
+#### Story legendaries and milestones
+The story sets two kinds of goal. Both show on the sidebar under a "★ Story" header, with the milestone marked ▶.
+- **Story legendaries** have Legendary stakes. `/drink legendary skip` and `stop` can't touch them.
+- **Milestones** have **Epic stakes**: the winner scores Epic points and everyone else takes the Epic punishment. There's one at a time and no time limit. They don't count as legendary wins for the Legendary Hunter award.
+
+They come in this order:
+1. **GO:** the opening reveals **Find a Nether fortress** (instead of the usual first legendary vote), and the milestone **Enter the Nether** starts. It's skipped if someone is already in the Nether.
+2. **Fortress found:** everyone is told where it is, fortress tasks unlock, and the milestone **Get a blaze rod** starts.
+3. **Blaze rod:** the milestone **Craft an eye of ender** starts.
+4. **Eye crafted:** the story legendary **Find the stronghold** is revealed and the milestone **Open the End portal** starts. If nobody has crafted an eye 20 minutes after the fortress was found, the stronghold legendary comes out anyway.
+5. **Stronghold found:** everyone is told where it is, stronghold tasks unlock, and **Slay the dragon** is revealed.
+
+A milestone is skipped and the story moves on if it's already done: **Get a blaze rod** if someone has a blaze rod, blaze powder or an eye of ender, **Craft an eye of ender** if someone has an eye or the portal is already open, and **Open the End portal** if it's already open. If the round that's running wants the same item (say "Get 3 more eyes of ender"), the milestone waits until that round is over, so one craft never wins both. Story legendaries are revealed between rounds, with the full Legendary animation. If the opening is cancelled, the story starts with the next round instead.
+
+**Every eye of ender** placed in the portal makes everyone else (every other team, in Teams) take a sip. The eye that completes the portal wins **Open the End portal**.
+
+Normal voted legendaries still come up, picked from the current chapter's list, up to 2 at once. When the chapter changes, any that don't fit the new chapter end with no drinks.
+
+#### The End
+From the gathering on:
+- **Finding the portal:** for everyone not in the End, compasses point at the End portal and an arrow on screen shows the way and the distance. In the Nether, the arrow points to where the portal is in Overworld terms and tells you to go back through. Anyone without a compass is given one.
+- **Catch-up speed:** sprinting **towards** the portal gives a speed boost that scales with distance, like the Hitman chase: Speed I from 50-300 blocks, Speed II from 300-1000, Speed III beyond that. Running away gives nothing.
+- **No PvP in the End.** Players can't hurt each other there.
+- **The dragon can't be hurt** (and nor can the crystals) until everyone has arrived or the gathering timer runs out. Then the fight opens.
+- **Dying in the End** keeps your items and levels and puts you back next to the End portal the first player went through (if nobody has come through a portal yet, say an op teleported them, you respawn as normal). It costs 3 sips, which replaces the normal death tax; with the death tax turned off (`death-tax.enabled: false`) it costs nothing.
+
+#### How the game ends
+The dragon ends the game. Whoever killed it wins **Slay the dragon** (if nobody got the final hit, it goes to the last player who hit it in the 10 seconds before, or else whoever did the most damage). The awards ceremony follows a few seconds later, and Dragon Slayer is one of the awards. The 90-minute limit and the 3-legendary rule don't apply in story mode. If you want a hard limit anyway, set `story.max-minutes`.
+
+#### What can come up when
+- **Arena** only comes up in chapter 1, while everyone is in the Overworld.
+- **Hitman** and **body swap** only come up while everyone is in the same world, and never once someone has reached the End. Boss fights don't come up in the End either.
+- No jumping, no running and pacifist rule cards don't come up in the End, and the grass is lava only comes up in the Overworld and the Hunt. If one of them is running when the gathering starts, it's lifted.
+- **Don't make eye contact** (a rule card: making an enderman angry costs a sip) only comes up in the Fight. In the default config, **Shrunk** (a modifier: everyone is half size) is only in the Fight's task list too.
+- Dragon and crystal tasks only come up in the Fight, while there's a dragon or crystal left to hit.
+
+#### Team tasks
+In Teams, some story tasks only come up when every team has at least 2 players online:
+- **Three-Legged Race:** your team travels 150 (or 300) blocks without anyone straying more than 5 blocks from the others.
+- **Sharing is Caring:** throw a gold ingot and have a teammate pick it up.
+- **Avenger:** kill the mob that killed your teammate, within 60 seconds.
+- **Whole-team tasks** need everyone: the whole team inside the fortress or stronghold at once, everyone on top of a pillar, every teammate destroying a crystal, or 50 dragon damage with everyone landing a hit.
+
+#### Settings
+Everything is under `story:` in `config.yml`: the chapter timers, the eye and End death sips, the catch-up speed, the compass, the side-legendary cap and `max-minutes`. Each chapter's tasks are under `story.tasks`, in the same format as the normal list. A task can add `needs: fortress` or `needs: stronghold` (it waits until that's been found) and `team: true` or `team: all`. `story.overworld-exclude` lists the normal tasks left out of chapter 1. Scaling runs over 150 minutes in story mode (`story.scaling-minutes`), since the game is longer. Updating to this version moves your server's old `config.yml` to `config-old.yml` (the new config has the story settings), so copy any custom changes back from there.
 
 ## 5. Customize tasks
 Edit `plugins/DrinkCraft/config.yml`, then run `/drink reload`. Each task looks like this:
