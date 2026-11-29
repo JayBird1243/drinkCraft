@@ -6,6 +6,7 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Keyed;
 import io.papermc.paper.event.player.PlayerTradeEvent;
+import org.bukkit.entity.EnderDragon;
 import org.bukkit.entity.Enemy;
 import org.bukkit.entity.FallingBlock;
 import org.bukkit.entity.LivingEntity;
@@ -120,6 +121,8 @@ public final class TaskListener implements Listener {
     public void onKill(EntityDeathEvent e) {
         Player killer = e.getEntity().getKiller();
         game.onEntityDeath(e.getEntity(), killer); // boss rounds care about deaths with no killer too
+        if (e.getEntity() instanceof EnderDragon && !e.isCancelled()) onDragonDeath(killer);
+        if (killer != null && !(e.getEntity() instanceof Player)) avenge(killer, e.getEntity());
         // Killed by an anvil someone dropped? That counts for them, even with no "killer"
         // (anvil kills never have a killer, so this has to come before the killer check)
         if (!(e.getEntity() instanceof Player)) {
@@ -323,7 +326,17 @@ public final class TaskListener implements Listener {
             e.getDrops().clear();
             e.setKeepLevel(true);
             e.setDroppedExp(0);
+        } else if (game.storyActive() && game.story().inEndFight(e.getEntity())
+                && e.getEntity().getGameMode() != org.bukkit.GameMode.SPECTATOR) {
+            // Story: dying in the End keeps your stuff too, and you come back at the portal
+            e.setKeepInventory(true);
+            e.getDrops().clear();
+            e.setKeepLevel(true);
+            e.setDroppedExp(0);
+            game.story().onEndDeath(e.getEntity());
         }
+        deathAt.put(e.getEntity().getUniqueId(), System.currentTimeMillis()); // bed bombs: still alive afterwards?
+        noteAvengeable(e);
         game.onPlayerDeath(e.getEntity()); // stats + death tax (not when dying is part of the round)
     }
 
@@ -362,6 +375,245 @@ public final class TaskListener implements Listener {
         Bukkit.getScheduler().runTask(plugin, () -> game.chatCorrect(p));
     }
 
+    // -------------------------------------------------------- story / the End
+
+    private record Bomb(java.util.UUID player, long at) {}
+
+    private final java.util.Map<java.util.UUID, Bomb> bedBombers = new java.util.HashMap<>(); // world -> who last set off a bed there
+    private final java.util.Map<java.util.UUID, Long> deathAt = new java.util.HashMap<>();
+    private final java.util.Set<String> eyesPending = new java.util.HashSet<>();
+    private final java.util.Set<java.util.UUID> crystalsCredited = new java.util.HashSet<>();
+    private int crystalsGame = -1; // the game crystalsCredited belongs to
+    private final java.util.Map<java.util.UUID, Integer> frameClicks = new java.util.HashMap<>(); // player -> tick they clicked a portal frame with an eye
+
+    private record Avenge(TeamManager.Side side, java.util.UUID victim, long at) {}
+
+    private final java.util.Map<java.util.UUID, Avenge> avengeable = new java.util.HashMap<>(); // mob -> the teammate it killed
+
+    /** Who a damager really is: the player, or the player who shot the projectile (null = not a player). */
+    private static Player playerBehind(org.bukkit.entity.Entity damager) {
+        if (damager instanceof Player p) return p;
+        if (damager instanceof Projectile proj && proj.getShooter() instanceof Player p) return p;
+        return null;
+    }
+
+    /** The dragon itself, whether the hit landed on it or on one of its parts. */
+    private static EnderDragon dragonOf(org.bukkit.entity.Entity e) {
+        if (e instanceof EnderDragon d) return d;
+        if (e instanceof org.bukkit.entity.EnderDragonPart part) return part.getParent();
+        return null;
+    }
+
+    /** The player who set off a bed in this world in the last 2 seconds (or null). */
+    private Player recentBomber(org.bukkit.World w) {
+        Bomb b = bedBombers.get(w.getUID());
+        if (b == null || System.currentTimeMillis() - b.at() > 2000) return null;
+        return Bukkit.getPlayer(b.player());
+    }
+
+    /** Through an End portal: the story records the portal (first trip) and the gathering starts. Ender pearls: how far? */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTravel(org.bukkit.event.player.PlayerTeleportEvent e) {
+        org.bukkit.event.player.PlayerTeleportEvent.TeleportCause c = e.getCause();
+        if (c == org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.END_PORTAL) {
+            if (game.storyActive()) game.story().onEndPortal(e.getPlayer(), e.getFrom(), e.getTo());
+        } else if (c == org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.ENDER_PEARL) {
+            org.bukkit.Location from = e.getFrom(), to = e.getTo();
+            if (to != null && from.getWorld().equals(to.getWorld())) {
+                game.thresholdEvent(e.getPlayer(), TaskType.PEARL, from.distance(to));
+            }
+        }
+    }
+
+    /**
+     * An eye of ender going into a portal frame. There's no event for the frame filling, so check a
+     * tick later: did the frame get its eye, and did an End portal appear that wasn't there before?
+     */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onEye(org.bukkit.event.player.PlayerInteractEvent e) {
+        if (e.getAction() != org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK) return;
+        org.bukkit.block.Block b = e.getClickedBlock();
+        if (b == null || b.getType() != org.bukkit.Material.END_PORTAL_FRAME) return;
+        if (e.getItem() == null || e.getItem().getType() != org.bukkit.Material.ENDER_EYE) return;
+        // (the eye going into an empty frame counts as "using" it too - onUse ignores that one)
+        if (b.getBlockData() instanceof org.bukkit.block.data.type.EndPortalFrame f && !f.hasEye()) {
+            frameClicks.put(e.getPlayer().getUniqueId(), Bukkit.getCurrentTick());
+        }
+        if (!game.storyActive()) return;
+        if (e.useItemInHand() == org.bukkit.event.Event.Result.DENY) return;
+        if (!(b.getBlockData() instanceof org.bukkit.block.data.type.EndPortalFrame frame) || frame.hasEye()) return;
+        String key = b.getWorld().getName() + ":" + b.getX() + ":" + b.getY() + ":" + b.getZ();
+        if (!eyesPending.add(key)) return; // (the other hand's event for the same click)
+        boolean portalBefore = portalNear(b);
+        Player p = e.getPlayer();
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            eyesPending.remove(key);
+            if (!(b.getBlockData() instanceof org.bukkit.block.data.type.EndPortalFrame now) || !now.hasEye()) return;
+            game.story().onEyePlaced(p);
+            if (!portalBefore && portalNear(b)) game.story().onPortalOpened(p);
+        }, 1L);
+    }
+
+    /** Any End portal block level with this frame, close enough to be its portal? */
+    private static boolean portalNear(org.bukkit.block.Block frame) {
+        for (int dx = -4; dx <= 4; dx++) {
+            for (int dz = -4; dz <= 4; dz++) {
+                if (frame.getRelative(dx, 0, dz).getType() == org.bukkit.Material.END_PORTAL) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Story, while everyone gathers: the dragon and its crystals can't be hurt yet (an op's /kill still works). */
+    @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
+    public void protectDragon(EntityDamageEvent e) {
+        if (!game.storyActive() || !game.story().dragonProtected()) return;
+        org.bukkit.entity.Entity v = e.getEntity();
+        if (!(v instanceof EnderDragon || v instanceof org.bukkit.entity.EnderDragonPart || v instanceof org.bukkit.entity.EnderCrystal)) return;
+        if (e.getCause() == EntityDamageEvent.DamageCause.KILL || e.getCause() == EntityDamageEvent.DamageCause.VOID) return;
+        e.setCancelled(true);
+    }
+
+    /** Story: no player-vs-player damage in the End - everyone's on the same side against the dragon. */
+    @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
+    public void noEndPvp(EntityDamageByEntityEvent e) {
+        if (!game.storyActive() || !(e.getEntity() instanceof Player victim)) return;
+        if (victim.getWorld().getEnvironment() != org.bukkit.World.Environment.THE_END) return;
+        Player attacker = playerBehind(e.getDamager());
+        if (attacker != null && !attacker.equals(victim)) e.setCancelled(true);
+    }
+
+    /** Damage to the dragon: melee, arrows (any player-shot projectile) and bed explosions. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onDragonHit(EntityDamageEvent e) {
+        EnderDragon dragon = dragonOf(e.getEntity());
+        if (dragon == null) return;
+        double dmg = e.getFinalDamage();
+        if (dmg <= 0) return;
+        Player p = null;
+        String how = null;
+        if (e instanceof EntityDamageByEntityEvent by) {
+            p = playerBehind(by.getDamager());
+            how = by.getDamager() instanceof Player ? "melee" : "arrow";
+        } else if (e.getCause() == EntityDamageEvent.DamageCause.BLOCK_EXPLOSION) {
+            p = recentBomber(dragon.getWorld());
+            how = "bed";
+        }
+        if (p == null) return;
+        if (game.storyActive()) game.story().noteDragonDamage(p, dmg);
+        game.handle(p, TaskType.DRAGON_DAMAGE, how, Math.max(1, (int) Math.round(dmg)));
+    }
+
+    private void onDragonDeath(Player killer) {
+        if (game.storyActive()) {
+            game.story().onDragonKilled(game.story().dragonCredit(killer)); // works in any chapter, even with nobody credited
+        } else if (killer != null) {
+            game.handle(killer, TaskType.SLAY_DRAGON, "ender_dragon", 1);
+        }
+    }
+
+    /** An end crystal blown up by a player (hit directly or shot). */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onCrystal(EntityDamageByEntityEvent e) {
+        if (!(e.getEntity() instanceof org.bukkit.entity.EnderCrystal crystal)) return;
+        Player p = playerBehind(e.getDamager());
+        if (p == null) return;
+        if (crystalsGame != game.gamesStarted()) { // a new game: forget the last one's crystals
+            crystalsCredited.clear();
+            crystalsGame = game.gamesStarted();
+        }
+        if (!crystalsCredited.add(crystal.getUniqueId())) return;
+        game.handle(p, TaskType.DESTROY_CRYSTAL, "end_crystal", 1);
+    }
+
+    /** Piglins taking your gold (BARTER) and teammates catching what you threw (HANDOFF). */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPickup(org.bukkit.event.entity.EntityPickupItemEvent e) {
+        java.util.UUID throwerId = e.getItem().getThrower();
+        if (throwerId == null) return;
+        Player thrower = Bukkit.getPlayer(throwerId);
+        if (thrower == null) return;
+        String item = id(e.getItem().getItemStack().getType());
+        if (e.getEntity() instanceof org.bukkit.entity.Piglin piglin) {
+            if (piglin.isAdult() && item.equals("gold_ingot")) game.handle(thrower, TaskType.BARTER, item, 1);
+        } else if (e.getEntity() instanceof Player catcher && !catcher.equals(thrower)
+                && game.teams().enabled() && catcher.getGameMode() != org.bukkit.GameMode.SPECTATOR
+                && thrower.getGameMode() != org.bukkit.GameMode.SPECTATOR && game.teams().sameTeam(thrower, catcher)) {
+            game.handle(thrower, TaskType.HANDOFF, item, 1);
+        }
+    }
+
+    /** A mob starts going for a player (an enderman you looked at): ANGER, and the "No eye contact" rule. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTarget(org.bukkit.event.entity.EntityTargetLivingEntityEvent e) {
+        if (!(e.getTarget() instanceof Player p)) return;
+        if (e.getEntity() instanceof org.bukkit.entity.Mob mob && p.equals(mob.getTarget())) return; // already after them
+        game.handle(p, TaskType.ANGER, id(e.getEntityType()), 1);
+        if (e.getEntity() instanceof org.bukkit.entity.Enderman) game.rules().event("no_eye_contact", p);
+    }
+
+    /** Right-clicking a bed where beds blow up: remember who, so the explosion can be pinned on them. */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onBedClick(org.bukkit.event.player.PlayerInteractEvent e) {
+        if (e.getAction() != org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK || e.getClickedBlock() == null) return;
+        if (e.useInteractedBlock() == org.bukkit.event.Event.Result.DENY) return;
+        org.bukkit.block.Block b = e.getClickedBlock();
+        if (!org.bukkit.Tag.BEDS.isTagged(b.getType()) || b.getWorld().isBedWorks()) return;
+        bedBombers.put(b.getWorld().getUID(), new Bomb(e.getPlayer().getUniqueId(), System.currentTimeMillis()));
+    }
+
+    /** A bed went off: BED_BOMB for whoever set it off, if they're still alive 2 seconds later. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onBedBoom(org.bukkit.event.block.BlockExplodeEvent e) {
+        org.bukkit.block.BlockState was = e.getExplodedBlockState();
+        if (was == null || !org.bukkit.Tag.BEDS.isTagged(was.getType())) return; // a respawn anchor, say
+        Player p = recentBomber(e.getBlock().getWorld());
+        if (p == null) return;
+        long at = System.currentTimeMillis();
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (!p.isOnline() || p.isDead() || deathAt.getOrDefault(p.getUniqueId(), 0L) >= at) return;
+            game.handle(p, TaskType.BED_BOMB, "bed", 1);
+        }, 40L);
+    }
+
+    /** Emptying a water bucket where water can't exist (the Nether): it just evaporates. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onEvaporate(org.bukkit.event.player.PlayerBucketEmptyEvent e) {
+        if (e.getBucket() != org.bukkit.Material.WATER_BUCKET || !e.getBlock().getWorld().isUltraWarm()) return;
+        game.handle(e.getPlayer(), TaskType.EVAPORATE, "water", 1);
+    }
+
+    /** Using or throwing an item (USE). This event fires for every statistic, so it bails out at once. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onUse(org.bukkit.event.player.PlayerStatisticIncrementEvent e) {
+        if (e.getStatistic() != org.bukkit.Statistic.USE_ITEM || e.getMaterial() == null) return;
+        // An eye put into a portal frame bumps the same statistic: only a real throw counts
+        if (e.getMaterial() == org.bukkit.Material.ENDER_EYE
+                && Integer.valueOf(Bukkit.getCurrentTick()).equals(frameClicks.remove(e.getPlayer().getUniqueId()))) return;
+        game.handle(e.getPlayer(), TaskType.USE, id(e.getMaterial()), 1);
+    }
+
+    /** Teams: a mob killed a player - their teammates have 60 seconds to avenge them. */
+    private void noteAvengeable(PlayerDeathEvent e) {
+        if (!game.teams().enabled()) return;
+        org.bukkit.entity.Entity mob = e.getDamageSource().getCausingEntity();
+        if (!(mob instanceof LivingEntity) || mob instanceof Player) return;
+        Player victim = e.getEntity();
+        if (victim.getGameMode() == org.bukkit.GameMode.SPECTATOR) return;
+        TeamManager.Side side = game.teams().sideOf(victim);
+        if (side == null) return;
+        long now = System.currentTimeMillis();
+        avengeable.values().removeIf(a -> now - a.at() > 60_000);
+        avengeable.put(mob.getUniqueId(), new Avenge(side, victim.getUniqueId(), now));
+    }
+
+    private void avenge(Player killer, LivingEntity dead) {
+        Avenge a = avengeable.remove(dead.getUniqueId());
+        if (a == null || System.currentTimeMillis() - a.at() > 60_000 || killer.getUniqueId().equals(a.victim())) return;
+        if (!game.teams().enabled() || killer.getGameMode() == org.bukkit.GameMode.SPECTATOR) return;
+        if (game.teams().sideOf(killer) == a.side()) game.handle(killer, TaskType.AVENGER, id(dead.getType()), 1);
+    }
+
     // ------------------------------------------------------- hitman compass
 
     @EventHandler(ignoreCancelled = true)
@@ -371,6 +623,11 @@ public final class TaskListener implements Listener {
 
     @EventHandler
     public void onRespawn(PlayerRespawnEvent e) {
+        // Story: died in the End - back next to the End portal (only for that one death)
+        if (game.storyActive() && e.getRespawnReason() == PlayerRespawnEvent.RespawnReason.DEATH) {
+            org.bukkit.Location portal = game.story().respawnFor(e.getPlayer());
+            if (portal != null) e.setRespawnLocation(portal);
+        }
         // During Hitman you come back inside the hunting zone, not at your bed
         org.bukkit.Location spot = game.hitman().respawnSpot(e.getPlayer());
         if (spot != null) e.setRespawnLocation(spot);

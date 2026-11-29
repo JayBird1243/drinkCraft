@@ -47,6 +47,9 @@ public final class Awards {
             out.add(new Award("Assassin", s.name, plural(s.hitmanWins, "hit") + " completed", NamedTextColor.DARK_RED));
         if ((s = best(all, x -> x.bossWins, 1)) != null)
             out.add(new Award("Boss Slayer", s.name, plural(s.bossWins, "boss") + " taken down", NamedTextColor.DARK_PURPLE));
+        if ((s = best(all, x -> x.dragonKills, 1)) != null)
+            out.add(new Award("Dragon Slayer", s.name, s.dragonKills == 1 ? "slew the ender dragon" : "slew the ender dragon "
+                    + s.dragonKills + " times", NamedTextColor.DARK_PURPLE));
         if ((s = best(all, x -> x.legendaryWins, 1)) != null)
             out.add(new Award("Legendary Hunter", s.name, plural(s.legendaryWins, "legendary win"), NamedTextColor.GOLD));
 

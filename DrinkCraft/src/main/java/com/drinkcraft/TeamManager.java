@@ -62,6 +62,7 @@ public final class TeamManager {
     private final Map<Side, Integer> points = new HashMap<>();
     private final List<Side> active = new ArrayList<>();
     private boolean enabled;
+    private boolean friendlyFire;
 
     public boolean enabled() {
         return enabled;
@@ -147,6 +148,11 @@ public final class TeamManager {
         });
     }
 
+    /** The team of this player (online or not), without placing them on one. Null = none. */
+    public Side sideOf(UUID id) {
+        return enabled ? sides.get(id) : null;
+    }
+
     public void set(Player p, Side side) {
         sides.put(p.getUniqueId(), side);
         if (!active.contains(side)) {
@@ -222,6 +228,20 @@ public final class TeamManager {
         return out;
     }
 
+    /** Would this Hitman ring (each player hunts the next) hand anyone a teammate as their target? */
+    public boolean ringHasTeammates(List<Player> ring) {
+        if (ring.size() < 2) return false;
+        for (int i = 0; i < ring.size(); i++) {
+            if (sideOf(ring.get(i)) == sideOf(ring.get((i + 1) % ring.size()))) return true;
+        }
+        return false;
+    }
+
+    /** config teams.friendly-fire: can teammates hurt each other? (Applied to the scoreboard teams.) */
+    public void setFriendlyFire(boolean on) {
+        friendlyFire = on;
+    }
+
     /** Colour names on this scoreboard (nametags, tab list, sidebar). */
     public void applyTo(Scoreboard board, Iterable<? extends Player> online) {
         for (Side s : Side.values()) {
@@ -234,6 +254,7 @@ public final class TeamManager {
             if (t == null) t = board.registerNewTeam(id);
             t.color(s.color);
             t.prefix(Component.text("[" + s.tag + "] ", s.color));
+            t.setAllowFriendlyFire(friendlyFire); // teammates can't hurt each other (unless the config allows it)
             t.addEntry(s.label); // colours the team total line on the sidebar
         }
         if (!enabled) return;

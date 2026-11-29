@@ -8,7 +8,7 @@ authors: [DrinkCraft]
 commands:
   drink:
     description: DrinkCraft game controls
-    usage: /drink <start [ffa|teams]|end|pause|resume|lobby|team|spin [tier]|skip|stop|auto|scores|odds|tasks|reset|reload>
+    usage: /drink <start [ffa|teams]|mode [classic|story]|story [next|phase]|end|pause|resume|lobby|team|spin [tier]|skip|stop|auto|scores|odds|tasks|reset|reload>
     aliases: [dc]
     permission: drinkcraft.use
 
